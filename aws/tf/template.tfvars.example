@@ -1,0 +1,233 @@
+# =============================================================================
+# Configuration Variables for AWS and Databricks
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Required Variables (all compute modes)
+# -----------------------------------------------------------------------------
+
+# Admin user email for workspace and catalog management
+admin_user = ""
+
+# Workspace compute mode: "HYBRID" (classic + serverless compute with a customer-managed VPC) or
+# "SERVERLESS" (serverless-only workspace). With "SERVERLESS", no AWS resources are created and no AWS
+# account or credentials are required: the customer VPC, PrivateLink endpoints, cross-account role,
+# root S3 bucket, workspace CMKs, workspace catalog storage, and S3 audit log delivery are all skipped
+# (the Hybrid Compute Mode variables below are ignored). The network policy, network connectivity
+# configuration, and Unity Catalog metastore resources still apply; the workspace uses the auto-created
+# workspace catalog on Databricks default storage, and audit events are available via system tables.
+# NOTE: "SERVERLESS" is not available in GovCloud regions.
+compute_mode = "HYBRID"
+
+# Databricks account ID
+databricks_account_id = ""
+
+# If deploying to govcloud, is deployment "civilian" or "dod" shard
+databricks_gov_shard = null
+
+# Deployment name for the workspace (the customer-prefix must be enabled by a Databricks representative).
+# This becomes part of the workspace's subdomain in a custom FQDN: customer-prefix-<deployment_name>.cloud.databricks.<tld>
+# If left null, the workspace gets an auto-generated FQDN that looks like dbc-<random-id>.cloud.databricks.<tld>
+deployment_name = null
+
+# AWS region for deployment
+region = ""
+
+# Prefix used for naming and tagging resources (e.g., S3 buckets, IAM roles)
+resource_prefix = ""
+
+# -----------------------------------------------------------------------------
+# Hybrid Compute Mode (required when compute_mode = "HYBRID", ignored for "SERVERLESS")
+# -----------------------------------------------------------------------------
+
+# AWS account ID where resources will be deployed
+aws_account_id = ""
+
+# Network type: "custom" or "isolated" (see README.md for more information)
+network_configuration = "isolated"
+
+# ISOLATED NETWORK CONFIGURATION
+# Required when using network_configuration = "isolated"
+vpc_cidr_range           = "10.0.0.0/18"
+private_subnets_cidr     = ["10.0.0.0/22", "10.0.4.0/22", "10.0.8.0/22"]
+privatelink_subnets_cidr = ["10.0.28.0/26", "10.0.28.64/26", "10.0.28.128/26"]
+sg_egress_ports          = [443, 2443, 5432, 6666, 8443, 8444, 8445, 8446, 8447, 8448, 8449, 8450, 8451]
+
+# Service Direct is a front-end endpoint that can be shared across workspaces in the same VPC.
+# Set to true only if you want SRA to create a new Service Direct VPC endpoint for this workspace.
+create_service_direct_vpce = false
+
+# CUSTOM NETWORK CONFIGURATION
+# Uncomment and configure the following variables for custom networking:
+# Required when using network_configure = "custom"
+# Ensure that an STS interface endpoint, a Kinesis endpoint, and an S3 gateway endpoint are available within the VPC and associated with private subnet route tables.
+# Ensure that Private DNS names have been enabled for Databricks PrivateLink endpoints.
+
+# custom_vpc_id                  = ""
+# custom_private_subnet_ids      = ["", ""]
+# custom_sg_id                   = ""    # Workspace (EC2 cluster) security group, NOT the VPC endpoint security group
+# custom_general_access_vpce_id  = ""
+# custom_scc_relay_vpce_id       = ""
+# custom_service_direct_vpce_id  = ""    # Optional
+
+# If your AWS VPC endpoints are ALREADY registered with Databricks (e.g. shared across multiple workspaces),
+# provide the Databricks-side MWS VPC endpoint IDs here instead. When set, the corresponding *_vpce_id
+# above is ignored and SRA will skip registering the AWS VPC endpoint with Databricks.
+# custom_general_access_mws_vpce_id  = ""
+# custom_scc_relay_mws_vpce_id       = ""
+# custom_service_direct_mws_vpce_id  = ""
+
+# -----------------------------------------------------------------------------
+# Feature Flags
+# -----------------------------------------------------------------------------
+
+# If audit log delivery is not already configured toggle to false.
+# This should only be done one time per account.
+# This is the legacy mode of log delivery, which has been replaced by system tables.
+audit_log_delivery_exists = true
+
+# Log S3 object-level (data) events for the Databricks buckets to a dedicated CloudTrail trail and log bucket.
+# The workspace root bucket is logged by default. The audit log delivery bucket can only be logged when this
+# deployment creates it (audit_log_delivery_exists = false). Set every flag to false to skip the trail entirely.
+# By default a log bucket encrypted with a dedicated CMK is created. To deliver to a bucket you already manage (e.g. a
+# central log archive bucket), set existing_log_bucket_name and, if the logs should be KMS-encrypted, existing_kms_key_arn.
+# Its bucket and key policies must allow the trail arn:<partition>:cloudtrail:<region>:<aws_account_id>:trail/<resource_prefix>-s3-data-events.
+# NOTE: CloudTrail data events are billed per event. Ignored when compute_mode = "SERVERLESS".
+cloudtrail_s3_data_events = {
+  audit_log_delivery_bucket = false
+  catalog_bucket            = false
+  workspace_root_bucket     = true
+  # existing_kms_key_arn      = ""
+  # existing_log_bucket_name  = ""
+}
+
+# Create the example classic compute cluster, including its underlying EC2 instance.
+# Set to false to deploy the workspace without it. Ignored when compute_mode = "SERVERLESS".
+create_example_cluster = true
+
+# OAuth scopes the Databricks providers request for the service principal token, so the token can only call the APIs SRA
+# uses instead of all-apis. If the SP's OAuth secret is bound to scopes, this list must be a subset of them.
+# Set to null to request all-apis. NOTE: the provider's scopes setting is experimental in the Databricks SDK.
+# Set to null if you authenticate with `databricks auth login`, which rejects provider scopes (see README.md).
+databricks_oauth_scopes = [
+  "access-management", # workspace permission assignment for admin_user
+  "billing",           # audit log delivery (only when audit_log_delivery_exists = false)
+  "clusters",          # example cluster (only when create_example_cluster = true and compute_mode = "HYBRID")
+  "networking",        # network config, VPC endpoints, private access settings, NCC, network policy
+  "provisioning",      # workspace, credentials, storage configuration, customer-managed keys
+  "scim:read",         # admin_user lookup
+  "settings",          # account and workspace security settings
+  "unity-catalog",     # metastore, workspace catalog, storage credential, external location, grants
+]
+
+# Disable legacy features (e.g. Hive Metastore, DBFS, no-isolation shared clusters) for newly created workspaces at the account level.
+# NOTE: This affects ALL new workspaces created in the Databricks account, not just this deployment.
+# Legacy settings on this deployment's workspace are always disabled, regardless of this flag.
+disable_legacy_features_at_account_level = false
+
+# Automatic Cluster Update Setting
+# https://docs.databricks.com/aws/en/admin/clusters/automatic-cluster-update
+# NOTE: Automatic cluster update is automatically enabled when the compliance security profile is enabled.
+enable_automatic_cluster_update = false
+
+# Compliance Security Profile Setting
+# Standards: https://docs.databricks.com/aws/en/security/privacy/security-profile#compliance-security-profile-overview
+# NOTE: If you add HIPAA, it is your responsibility before you process PHI data to have a BAA agreement with Databricks.
+enable_compliance_security_profile = false
+
+# Companion to enable_compliance_security_profile: necessary if and only if you do not set default
+# compliance settings at the account level.
+# Available compliance standards found here: https://pkg.go.dev/github.com/databricks/databricks-sdk-go/service/settings#ComplianceStandard
+compliance_standards = ["STANDARD_A", "STANDARD_B"]
+
+# Enhanced Security Monitoring Setting
+# https://docs.databricks.com/aws/en/security/privacy/enhanced-security-monitoring
+# NOTE: Enhanced security monitoring is automatically enabled when the compliance security profile is enabled.
+enable_enhanced_security_monitoring = false
+
+# Private Network Gateway (Private Preview - contact your Databricks representative to enable it for your account)
+# https://docs.databricks.com/aws/en/security/network/serverless-network-security/private-network-gateway
+# Lets serverless compute reach resources in your VPC and its connected networks. Configure it with
+# private_network_gateway under Optional Configuration. Ignored in GovCloud regions.
+# Will be default enabled to true upon public preview.
+enable_private_network_gateway = false
+
+# Enable the security analysis tool (review the configuration in main.tf and the official SAT documentation prior to enabling)
+# SAT documentation can be found here: https://databricks-industry-solutions.github.io/security-analysis-tool/
+# The SAT service principal credentials are not managed by Terraform. After the first apply, add them to the SAT secret scope:
+#   databricks secrets put-secret sat_scope client-id
+#   databricks secrets put-secret sat_scope client-secret
+# Enabling this will add pypi.org and files.pythonhosted.org to the network policy egress allow list so SAT can install its dependencies.
+enable_security_analysis_tool = false
+
+# Create a regional metastore if one doesn't exist manually in the UI.
+# If you want to create a metastore and have it a part of this workspace state file toggle to false.
+# We default to true so you don't accidentally destroy your metastore with a tf destroy of this workspace.
+metastore_exists = true
+
+# -----------------------------------------------------------------------------
+# Optional Configuration
+# -----------------------------------------------------------------------------
+
+# CMK Admin ARN (required for non-root account CMK usage)
+# cmk_admin_arn = ""
+
+# Optional list of IP addresses/CIDRs used to limit access to the workspace based on IPs.
+# Added to the network policy as ingress rules. Leave empty ([]) to apply no IP-based ingress restriction.
+# NOTE: Verify that all IPs are correct before enabling this feature to prevent a lockout scenario.
+context_based_ingress_ip_acl = []
+
+# Optional list of source workspace IDs allowed to reach this workspace over the account network policy's
+# cross-workspace ingress. Cross-workspace access defaults to RESTRICTED_ACCESS (required by the API);
+# leave empty ([]) to permit no cross-workspace ingress.
+cross_workspace_ingress_allowed_workspace_ids = []
+
+# Optional name for the Unity Catalog metastore created by this deployment.
+# If left blank, defaults to "${var.region}-unity-catalog".
+# custom_metastore_name = ""
+
+# Private network gateway settings. Only read when enable_private_network_gateway = true (outside GovCloud); otherwise
+# they are ignored, so this block can stay filled in while the gateway is off. Leave a field null to use its default.
+# https://docs.databricks.com/aws/en/security/network/serverless-network-security/private-network-gateway/configure-private-network-gateway
+private_network_gateway = {
+  # ALL MODES
+  traffic_mode = "SPECIFIC_DESTINATIONS" # or "ALL_TRAFFIC" to route all serverless egress through the gateway
+  # Used by both traffic modes: SPECIFIC_DESTINATIONS routes these DNS names through the gateway; ALL_TRAFFIC adds them
+  # to the network policy's egress allow list. Required for SPECIFIC_DESTINATIONS.
+  destinations = ["mydb.example.internal"]
+  # ALL_TRAFFIC only: true switches the network policy's egress to FULL_ACCESS, so destinations need not be listed and
+  # all egress filtering is left to your network behind the gateway (e.g. a firewall).
+  allow_all_egress = false
+
+  # HYBRID (ISOLATED | CUSTOM)
+  # Ignored when security_group_ids is set, since SRA only creates the security group when security_group_ids is null.
+  egress_ports       = ["443"] # outbound ports on the security group SRA creates: "443", "8000-8100", or "0-65535" for all
+  egress_cidr_blocks = null    # outbound CIDRs on that security group, defaults to the VPC CIDR
+
+  # HYBRID + ISOLATED ONLY
+  subnet_cidr          = "10.0.28.192/28" # SRA creates the gateway subnet (a /28 is enough)
+  availability_zone_id = null             # zone ID (e.g. use1-az1), defaults to the first zone the gateway supports
+
+  # HYBRID + CUSTOM | SERVERLESS
+  subnet_id = null # existing gateway subnet
+
+  # SERVERLESS (REQUIRED)
+  security_group_ids     = null # existing security groups; when null in hybrid, SRA creates one
+  cross_account_role_arn = null # existing IAM role from the setup guide; when null in hybrid, SRA creates it
+}
+
+# Optional private endpoint rules for serverless egress to your AWS resources over PrivateLink.
+# Each rule targets either a VPC endpoint service (endpoint_service + optional domain_names for private DNS)
+# or AWS resources such as S3 buckets (resource_names). Leave empty ([]) to create no rules.
+# NOTE: Rules targeting your own VPC endpoint service must be accepted on the endpoint service side before they become established.
+# https://docs.databricks.com/aws/en/security/network/serverless-network-security/pl-to-internal-network
+serverless_private_endpoint_rules = []
+# serverless_private_endpoint_rules = [
+#   {
+#     endpoint_service = "com.amazonaws.vpce.us-east-1.vpce-svc-xxxxxxxxxxxxxxxxx"
+#     domain_names     = ["mydb.example.internal"]
+#   },
+# ]
+
+# Optional human-readable name shown in the Databricks UI. Defaults to resource_prefix if unset.
+# workspace_display_name = ""

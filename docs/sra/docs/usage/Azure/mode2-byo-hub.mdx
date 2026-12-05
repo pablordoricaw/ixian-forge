@@ -1,0 +1,218 @@
+---
+sidebar_position: 3
+---
+import Admonition from '@theme/Admonition';
+
+# Mode 2: Bring-your-own Hub
+
+## Description
+You provide an existing hub infrastructure (VNET, Key Vault, metastore, NCC). SRA creates the spoke workspace with a managed spoke network. Optionally, SRA can also manage firewall rules and network policies for each spoke.
+
+## What Gets Created
+
+<div className='rounded-lg mb-6 overflow-hidden'>
+<table className='w-full'>
+  <thead className='bg-gray-100 dark:bg-gray-800'>
+    <tr>
+      <th className='p-3 text-left'>Resource</th>
+      <th className='p-3 text-left'>Component</th>
+      <th className='p-3 text-center'>Created by SRA</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr className='bg-gray-50 dark:bg-transparent'>
+      <td className='p-3' rowSpan={4}><strong>Hub Resource Group</strong></td>
+      <td className='p-3'>Hub VNET + Azure Firewall</td>
+      <td className='p-3 text-center'>✗ (You provide)</td>
+    </tr>
+    <tr className='bg-gray-50 dark:bg-transparent'>
+      <td className='p-3'>Webauth Workspace</td>
+      <td className='p-3 text-center'>✗ (You provide)</td>
+    </tr>
+    <tr className='bg-gray-50 dark:bg-transparent'>
+      <td className='p-3'>CMK KeyVault</td>
+      <td className='p-3 text-center'>✗ (You provide)</td>
+    </tr>
+    <tr className='bg-gray-50 dark:bg-transparent'>
+      <td className='p-3'>Route Table</td>
+      <td className='p-3 text-center'>✗ (You provide)</td>
+    </tr>
+    <tr className='!bg-green-50 dark:!bg-green-950'>
+      <td className='p-3' rowSpan={4}><strong>Spoke Resource Group</strong></td>
+      <td className='p-3'>Workspace</td>
+      <td className='p-3 text-center'>✓</td>
+    </tr>
+    <tr className='!bg-green-50 dark:!bg-green-950'>
+      <td className='p-3'>Spoke VNET</td>
+      <td className='p-3 text-center'>✓</td>
+    </tr>
+    <tr className='!bg-green-50 dark:!bg-green-950'>
+      <td className='p-3'>Back-end Private Endpoint</td>
+      <td className='p-3 text-center'>✓</td>
+    </tr>
+    <tr className='!bg-green-50 dark:!bg-green-950'>
+      <td className='p-3'>UC Storage Account</td>
+      <td className='p-3 text-center'>✓</td>
+    </tr>
+    <tr className='bg-gray-50 dark:bg-transparent'>
+      <td className='p-3' rowSpan={3}><strong>Account Console</strong></td>
+      <td className='p-3'>NCC (Network Connectivity Config)</td>
+      <td className='p-3 text-center'>✗ (You provide)</td>
+    </tr>
+    <tr className='bg-gray-50 dark:bg-transparent'>
+      <td className='p-3'>Network Policy</td>
+      <td className='p-3 text-center'>✗ / ✓ (Optional — see below)</td>
+    </tr>
+    <tr className='bg-gray-50 dark:bg-transparent'>
+      <td className='p-3'>Metastore</td>
+      <td className='p-3 text-center'>✗ (You provide)</td>
+    </tr>
+  </tbody>
+</table>
+</div>
+
+## Configuration
+```hcl
+create_hub            = false
+create_workspace_vnet = true # Default - SRA creates the spoke VNET
+```
+
+## Required Variables
+
+<Admonition type="warning" title="Additional Requirements">
+
+When `create_hub = false`, you must provide several additional variables from your existing hub infrastructure.
+
+Because SRA still creates the spoke VNET in this mode (`create_workspace_vnet = true`, the default), you must also provide `workspace_vnet` with the spoke CIDR. Choose a CIDR that does not overlap with your hub VNET or any other network peered to it.
+
+</Admonition>
+
+```hcl
+# Disable hub creation
+create_hub = false
+
+# Basic configuration
+location        = "westus2"
+subscription_id = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+resource_suffix = "spoke"
+
+# REQUIRED: Spoke network for SRA to create (create_workspace_vnet = true is the default)
+workspace_vnet = {
+  cidr = "10.1.0.0/24"
+  # new_bits           = 2     # Optional: subnet sizing
+  # encryption_enabled = true  # Optional: force-enabled when compliance_security_profile_enabled = true
+}
+
+# REQUIRED: Existing metastore from your hub
+databricks_metastore_id = "00000000-0000-0000-0000-000000000000"
+
+# REQUIRED: Existing hub VNET details (for spoke network peering)
+existing_hub_vnet = {
+  route_table_id = "/subscriptions/.../providers/Microsoft.Network/routeTables/rt-hub"
+  vnet_id        = "/subscriptions/.../providers/Microsoft.Network/virtualNetworks/vnet-hub"
+}
+
+# REQUIRED: Existing NCC
+existing_ncc_id = "your-ncc-id"
+
+# REQUIRED: Provide an existing network policy OR set create_spoke_network_policy = true to have SRA create one
+existing_network_policy_id = "your-network-policy-id"
+
+# REQUIRED if cmk_enabled = true (default)
+existing_cmk_ids = {
+  key_vault_id            = "/subscriptions/.../providers/Microsoft.KeyVault/vaults/kv-hub"
+  managed_disk_key_id     = "https://kv-hub.vault.azure.net/keys/cmk-disk/version"
+  managed_services_key_id = "https://kv-hub.vault.azure.net/keys/cmk-services/version"
+}
+
+tags = {
+  Owner = "user@example.com"
+}
+```
+
+### Required Variable Summary
+- `databricks_account_id`
+- `location`
+- `subscription_id`
+- `resource_suffix`
+- `workspace_vnet` (because `create_workspace_vnet = true`)
+- `databricks_metastore_id`
+- `existing_ncc_id`
+- `existing_network_policy_id` OR `create_spoke_network_policy = true`
+- `existing_hub_vnet`
+- `existing_cmk_ids` (if `cmk_enabled = true`)
+
+## Template File
+Use `template_byo_hub.example.tfvars` as the template for this type of deployment.
+
+## Important Notes
+
+<Admonition type="info" title="CMK Configuration">
+
+If `cmk_enabled = true` (default), you must provide `existing_cmk_ids`. Alternatively, you can disable CMK:
+
+```hcl
+cmk_enabled = false
+```
+
+The key vault must use the Azure RBAC permission model, and some permissions must be granted before you deploy. See
+the Key Vault requirements under [`existing_cmk_ids`](./configuration.mdx#existing_cmk_ids).
+
+</Admonition>
+
+<Admonition type="warning" title="SAT Not Available">
+
+The Security Analysis Tool (SAT) can only be deployed when `create_hub = true`. If you need SAT with a BYO hub deployment, you must deploy it separately.
+
+</Admonition>
+
+## Optional: SRA-managed Firewall Rules and Network Policy
+
+When using a BYO hub, SRA can optionally manage firewall rules and network policies on your existing hub infrastructure.
+
+<Admonition type="info" title="Firewall Rules (Classic Compute)">
+
+Set `create_spoke_firewall_rules = true` to have SRA create firewall rules for spoke classic compute on your existing hub firewall. Requires `existing_firewall_policy_id`.
+
+```hcl
+create_spoke_firewall_rules = true
+existing_firewall_policy_id = "/subscriptions/.../firewallPolicies/fp-hub"
+```
+
+</Admonition>
+
+<Admonition type="info" title="Network Policy (Serverless)">
+
+Set `create_spoke_network_policy = true` to have SRA create a Databricks network policy for spoke serverless compute. When set, `existing_network_policy_id` must not be provided. The NCC (`existing_ncc_id`) must still be supplied as it is a shared regional resource.
+
+```hcl
+create_spoke_network_policy = true
+existing_ncc_id             = "your-ncc-id"
+```
+
+</Admonition>
+
+## Validation Rules
+
+When `create_hub = false`:
+- Must provide `databricks_metastore_id`
+- Must provide `existing_ncc_id`
+- Must provide `existing_network_policy_id` OR set `create_spoke_network_policy = true`
+- Must NOT provide `existing_network_policy_id` when `create_spoke_network_policy = true`
+- Must provide `existing_hub_vnet`
+- Must provide `existing_cmk_ids` if `cmk_enabled = true`
+- Must NOT provide `existing_cmk_ids` if `cmk_enabled = false`
+- `create_spoke_firewall_rules` requires `existing_firewall_policy_id`
+
+When `create_workspace_vnet = true` (the default for this mode):
+- Must provide `workspace_vnet`
+- Must NOT provide `existing_workspace_vnet`
+
+If you want to bring your own spoke network as well, see [Mode 3: BYO Hub + Spoke](./mode3-byo-hub-spoke.mdx).
+
+## Next Steps
+
+1. Copy `template_byo_hub.example.tfvars` to `terraform.tfvars`
+2. Fill in required variables from your existing hub infrastructure
+3. Review [Configuration Reference](./configuration.mdx) for optional features
+4. Follow [Getting Started](./gettingstarted.mdx) deployment steps
