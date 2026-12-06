@@ -1,4 +1,6 @@
 # Plan-time checks of the account previews module against a mock provider.
+# terraform test keeps its own in-memory state, so these never touch the
+# Databricks account.
 
 mock_provider "databricks" {}
 

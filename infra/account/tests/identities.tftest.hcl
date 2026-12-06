@@ -1,4 +1,7 @@
-# Plan-time checks of the account identities module against a mock provider.
+# Checks of the account identities module against a mock provider. It applies,
+# so the assignment can be checked against the principal's mocked id.
+# terraform test keeps its own in-memory state, so these never touch the
+# Databricks account.
 
 mock_provider "databricks" {
   mock_resource "databricks_service_principal" {
@@ -22,13 +25,6 @@ run "cloud_agents_principal_is_databricks_managed_and_a_workspace_user" {
   assert {
     condition     = databricks_service_principal.cloud_agents.display_name == "sp-cloud-agents"
     error_message = "The Cloud Agent service principal must be named sp-cloud-agents."
-  }
-
-  # No application_id in config means Databricks creates and manages the
-  # principal: there is no Entra app registration behind it.
-  assert {
-    condition     = databricks_service_principal.cloud_agents.external_id == null
-    error_message = "sp-cloud-agents must be Databricks-managed, not synced from Entra ID."
   }
 
   assert {

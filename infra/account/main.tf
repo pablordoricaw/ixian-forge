@@ -12,10 +12,6 @@ provider "databricks" {
   auth_type = "azure-cli"
 }
 
-locals {
-  workspace_name = "adb-ixian-forge"
-}
-
 # The platform root creates the workspace through ARM, which doesn't know its
 # Databricks workspace ID. Look it up by name in the account instead of
 # reading the platform root's state.
@@ -29,7 +25,8 @@ data "databricks_mws_workspaces" "all" {
 }
 
 locals {
-  workspace_id = data.databricks_mws_workspaces.all.ids[local.workspace_name]
+  workspace_name = "adb-ixian-forge"
+  workspace_id   = data.databricks_mws_workspaces.all.ids[local.workspace_name]
 }
 
 module "network_policy" {

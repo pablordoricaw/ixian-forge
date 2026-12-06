@@ -109,7 +109,7 @@ Its code is grouped into child modules, all in one state:
 | Module | What it holds |
 | --- | --- |
 | [network_policy](account/modules/network_policy/) | `np-full-access`, a named network policy with `FULL_ACCESS` egress, bound to the workspace (ADR-0002). Turning on serverless egress control shows up as drift. |
-| [previews](account/modules/previews/) | Account previews through the settings v2 API: Enhanced Unity AI Gateway (`ai_gateway_v2_preview`) is on. |
+| [previews](account/modules/previews/) | Account previews through the settings v2 API: Enhanced Unity Gateway (`ai_gateway_v2_preview`) is on. |
 | [identities](account/modules/identities/) | `sp-cloud-agents`, the Databricks-managed service principal Cloud Agents run as. It has no Entra app registration and no admin role, and is a plain user of the workspace. |
 
 ```sh
@@ -125,7 +125,7 @@ A preview's settings v2 key comes from the settings metadata endpoint, which lis
 databricks api get /api/2.1/accounts/<account id>/settings-metadata -p adb-pablordoricaw-account
 ```
 
-The OAuth secret of `sp-cloud-agents` is not created in Terraform, so no credential ever lands in state. Anything the Terraform provider can't express goes to the Python SDK first, then the raw REST API, as an idempotent reconcile script with a `--check` mode.
+The OAuth secret of `sp-cloud-agents` is not created in Terraform, so no credential ever lands in state.
 
 ## Tests
 
