@@ -13,7 +13,7 @@ mise install
 
 ## Terraform
 
-The Terraform roots live in [infra/](infra/), with remote state in a locked-down Azure storage account. [infra/README.md](infra/README.md) covers the bootstrap run and the state migration.
+The Terraform roots live in [infra/](infra/), with remote state in a locked-down Azure storage account. [infra/README.md](infra/README.md) is the bring-up runbook: the bootstrap run and state migration, the workspace, and the manual step that makes the Operator a Databricks account admin.
 
 ## Databricks Terraform SRA
 
