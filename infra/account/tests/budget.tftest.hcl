@@ -111,3 +111,23 @@ run "an_operator_email_that_is_not_an_address_fails_the_plan" {
 
   expect_failures = [var.operator_email]
 }
+
+# The API reports an empty filter for a budget created without one; declaring it
+# keeps a second plan clean.
+run "the_budget_declares_the_empty_filter_the_api_reports" {
+  command = plan
+
+  module {
+    source = "./modules/budget"
+  }
+
+  assert {
+    condition     = length(databricks_budget.unity_gateway.filter) == 1
+    error_message = "The budget must declare the empty filter the API reports, or every plan shows drift."
+  }
+
+  assert {
+    condition     = length(databricks_budget.unity_gateway.filter[0].tags) == 0 && length(databricks_budget.unity_gateway.filter[0].workspace_id) == 0
+    error_message = "The filter must stay empty: the budget covers all Unity Gateway spend in the account."
+  }
+}

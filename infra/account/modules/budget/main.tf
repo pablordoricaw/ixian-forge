@@ -15,6 +15,10 @@ resource "databricks_budget" "unity_gateway" {
   display_name  = "unity-gateway-monthly"
   resource_type = "BUDGET_RESOURCE_TYPE_UNITY_AI_GATEWAY"
 
+  # What the API reports for a budget with no filter; declared so a second plan
+  # shows no changes.
+  filter {}
+
   alert_configurations {
     time_period        = "MONTH"
     trigger_type       = "CUMULATIVE_SPENDING_EXCEEDED"
