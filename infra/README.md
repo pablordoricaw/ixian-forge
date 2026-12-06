@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | [bootstrap](bootstrap/) | `bootstrap.tfstate` | `rg-ixian-forge-tfstate` and the `stixianforgetfstate` state account |
 | [platform](platform/) | `platform.tfstate` | `rg-ixian-forge-eastus2` and the serverless-only `adb-ixian-forge` workspace |
-| [account](account/) | `account.tfstate` | The `np-full-access` network policy, account previews and the `sp-cloud-agents` service principal |
+| [account](account/) | `account.tfstate` | The `np-full-access` network policy, account previews, the `sp-cloud-agents` service principal and the Unity Gateway budget |
 
 State lives in the `tfstate` container of `stixianforgetfstate`, in its own resource group, so tearing the platform down can never delete state. Each root's committed `backend "azurerm"` block names the full backend (ADR-0003). The account accepts no shared keys and no anonymous access: Terraform reaches it as the Operator through Entra ID (`use_azuread_auth = true`) with the Storage Blob Data Contributor role. No access key or SAS token ever goes in a backend block or any committed file.
 
@@ -111,6 +111,7 @@ Its code is grouped into child modules, all in one state:
 | [network_policy](account/modules/network_policy/) | `np-full-access`, a named network policy with `FULL_ACCESS` egress, bound to the workspace (ADR-0002). Turning on serverless egress control shows up as drift. |
 | [previews](account/modules/previews/) | Account previews through the settings v2 API: Enhanced Unity Gateway (`ai_gateway_v2_preview`) is on. |
 | [identities](account/modules/identities/) | `sp-cloud-agents`, the Databricks-managed service principal Cloud Agents run as. It has no Entra app registration and no admin role, and is a plain user of the workspace. |
+| [budget](account/modules/budget/) | `unity-gateway-monthly`, the budget on all Unity Gateway spend in the account and the only cost guardrail. It emails the Operator at $500 a month. At $1000 a month it blocks further Unity Gateway requests and emails the Operator again. |
 
 ```sh
 az login
@@ -126,6 +127,18 @@ databricks api get /api/2.1/accounts/<account id>/settings-metadata -p adb-pablo
 ```
 
 The OAuth secret of `sp-cloud-agents` is not created in Terraform, so no credential ever lands in state.
+
+### The Unity Gateway budget
+
+Budget alerts go to the address the Operator signed in to `az` as (`az account show --query user.name`). `account:plan` passes it to Terraform as `TF_VAR_operator_email`. To send alerts somewhere else, set `TF_VAR_operator_email` before planning. A budget's email target must be a real mailbox, so check that the address `az` reports is one.
+
+The hard cap uses the budget's Block usage action, which is Beta. Enforcement is approximate. Requests already in progress when spend reaches $1000 are not interrupted, so the month can end a little over $1000. Unity Gateway can also block a little early. Provisioned throughput, and traffic sent straight to a Model Serving endpoint instead of through Unity Gateway, is not counted. After an apply, check the budget in the account console under **Usage** > **Budgets**, or with:
+
+```sh
+databricks account budgets list -p adb-pablordoricaw-account
+```
+
+To lift a block before the month ends, raise the $1000 threshold in [modules/budget/main.tf](account/modules/budget/main.tf), then plan and apply. Don't edit the budget in the console, or the next plan will show drift.
 
 ## Tests
 

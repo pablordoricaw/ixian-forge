@@ -4,6 +4,10 @@
 
 mock_provider "databricks" {}
 
+variables {
+  operator_email = "operator@example.com"
+}
+
 override_data {
   target = data.databricks_mws_workspaces.all
   values = {

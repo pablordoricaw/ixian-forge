@@ -42,3 +42,8 @@ module "identities" {
   source       = "./modules/identities"
   workspace_id = local.workspace_id
 }
+
+module "budget" {
+  source         = "./modules/budget"
+  operator_email = var.operator_email
+}
