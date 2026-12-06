@@ -42,7 +42,7 @@ mise run platform:apply
 terraform -chdir=infra/platform output workspace_url
 ```
 
-The first workspace in the tenant also creates the Databricks account. Open `workspace_url` and sign in with Entra ID. Unity Catalog assigns the `eastus2` metastore to the workspace automatically: check it under **Catalog**, or with `databricks metastores current`.
+The first workspace in the tenant also creates the Databricks account. Open `workspace_url` and sign in with Entra ID. Unity Catalog assigns the `eastus2` metastore to the workspace automatically: check it with `databricks metastores summary`, which should show `region` `eastus2`. (`metastores current` shows only the assignment: the metastore id and the default catalog.)
 
 ## Tests
 
