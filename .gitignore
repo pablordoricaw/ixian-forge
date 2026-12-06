@@ -6,8 +6,6 @@
 **/.terraform/*
 *.tfstate
 *.tfstate.*
-crash.log
-crash.*.log
 *.tfvars
 *.tfvars.json
 override.tf
@@ -20,10 +18,9 @@ terraform.rc
 # Logs
 *.log
 
-# Env and direnv
+# Env and direnv (.env* also covers .envrc)
 .env*
 .direnv*
-.envrc*
 
 # Python
 __pycache__/
