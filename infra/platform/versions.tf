@@ -1,5 +1,14 @@
-# Skeleton root: no resources yet. It proves a root can init against the
-# remote backend and take a state lock.
 terraform {
   required_version = "~> 1.17"
+
+  required_providers {
+    azurerm = {
+      source  = "hashicorp/azurerm"
+      version = "~> 4.0"
+    }
+    azapi = {
+      source  = "Azure/azapi"
+      version = "~> 2.0"
+    }
+  }
 }

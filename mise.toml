@@ -44,18 +44,29 @@ terraform init -migrate-state
 """
 
 [tasks."platform:plan"]
-description = "Plan the platform root against the remote backend"
+description = "Plan the platform root (workspace resource group and serverless workspace)"
 dir = "infra/platform"
 run = """
 {{vars.export_arm_subscription}}
 terraform init -input=false
-terraform plan
+terraform plan -out=platform.tfplan
+"""
+
+[tasks."platform:apply"]
+description = "Apply the plan saved by platform:plan"
+dir = "infra/platform"
+run = """
+{{vars.export_arm_subscription}}
+terraform apply platform.tfplan
+rm -f platform.tfplan
 """
 
 [tasks.test]
-description = "Bootstrap plan tests (mock provider) and the backend-block checks"
+description = "Bootstrap and platform plan tests (mock providers) and the backend-block checks"
 run = """
 terraform -chdir=infra/bootstrap init -backend=false -input=false > /dev/null
 terraform -chdir=infra/bootstrap test
+terraform -chdir=infra/platform init -backend=false -input=false > /dev/null
+terraform -chdir=infra/platform test
 python -m unittest discover -s tests -v
 """

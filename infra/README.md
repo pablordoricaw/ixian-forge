@@ -3,7 +3,7 @@
 | Root | State key | What it holds |
 | --- | --- | --- |
 | [bootstrap](bootstrap/) | `bootstrap.tfstate` | `rg-ixian-forge-tfstate` and the `stixianforgetfstate` state account |
-| [platform](platform/) | `platform.tfstate` | Skeleton for now |
+| [platform](platform/) | `platform.tfstate` | `rg-ixian-forge-eastus2` and the serverless-only `adb-ixian-forge` workspace |
 
 State lives in the `tfstate` container of `stixianforgetfstate`, in its own resource group, so tearing the platform down can never delete state. Each root's committed `backend "azurerm"` block names the full backend (ADR-0003). The account accepts no shared keys and no anonymous access: Terraform reaches it as the Operator through Entra ID (`use_azuread_auth = true`) with the Storage Blob Data Contributor role. No access key or SAS token ever goes in a backend block or any committed file.
 
@@ -30,8 +30,19 @@ The data role comes from the same apply that creates the account. The apply itse
 
 ```sh
 mise run bootstrap:plan && mise run bootstrap:apply
-mise run platform:plan      # inits against the remote backend and takes the state lock
 ```
+
+## The platform root
+
+The platform root creates `rg-ixian-forge-eastus2` and, inside it, the serverless-only Databricks workspace `adb-ixian-forge` (ADR-0001). The workspace goes through the `azapi` provider, because `azurerm_databricks_workspace` has no compute-mode argument. It has no VNet and no managed resource group, and it uses Databricks-managed default storage. The Operator reviews the plan and applies it:
+
+```sh
+mise run platform:plan      # inits against the remote backend; review the plan
+mise run platform:apply
+terraform -chdir=infra/platform output workspace_url
+```
+
+The first workspace in the tenant also creates the Databricks account. Open `workspace_url` and sign in with Entra ID. Unity Catalog assigns the `eastus2` metastore to the workspace automatically: check it under **Catalog**, or with `databricks metastores current`.
 
 ## Tests
 
@@ -39,7 +50,7 @@ mise run platform:plan      # inits against the remote backend and takes the sta
 mise run test
 ```
 
-This runs the bootstrap root's `terraform test` suite against a mock azurerm provider, plus the checks that every root's backend block is complete and holds no secret. `terraform test` keeps its own in-memory state and runs after `init -backend=false`, so it never reads or writes the remote state and needs no Azure login.
+This runs the bootstrap and platform roots' `terraform test` suites against mock providers, plus the checks that every root's backend block is complete and holds no secret. `terraform test` keeps its own in-memory state and runs after `init -backend=false`, so it never reads or writes the remote state and needs no Azure login.
 
 ## Recovering bootstrap
 
