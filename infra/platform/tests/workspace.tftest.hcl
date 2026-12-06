@@ -89,7 +89,6 @@ run "workspace_url_is_a_root_output" {
       output = {
         properties = {
           workspaceUrl = "adb-1234567890123456.7.azuredatabricks.net"
-          workspaceId  = "1234567890123456"
         }
       }
     }

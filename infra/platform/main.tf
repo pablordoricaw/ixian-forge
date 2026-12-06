@@ -14,10 +14,10 @@ locals {
   }
 }
 
-# The platform root fully owns this group (ADR-0001). Terraform state lives
-# in its own group (bootstrap), so destroying this one never takes state.
+# The platform root fully owns this group. Terraform state lives in its own
+# group (bootstrap), so destroying this one never takes state.
 resource "azurerm_resource_group" "platform" {
-  name     = "rg-ixian-forge-${var.location}"
+  name     = "rg-ixian-forge-eastus2"
   location = var.location
   tags     = local.tags
 }
@@ -44,5 +44,5 @@ resource "azapi_resource" "workspace" {
     }
   }
 
-  response_export_values = ["properties.workspaceUrl", "properties.workspaceId"]
+  response_export_values = ["properties.workspaceUrl"]
 }
