@@ -11,6 +11,10 @@ mise trust
 mise install
 ```
 
+## Terraform
+
+The Terraform roots live in [infra/](infra/), with remote state in a locked-down Azure storage account. [infra/README.md](infra/README.md) covers the bootstrap run and the state migration.
+
 ## Databricks Terraform SRA
 
 This repo started from the [Databricks Terraform Security Reference Architecture](https://github.com/databricks/terraform-databricks-sra). The SRA is no longer in the working tree. The `sra-reference` tag keeps it available as a reference:

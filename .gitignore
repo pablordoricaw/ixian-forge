@@ -31,3 +31,6 @@ __pycache__/
 
 # Local-only files
 **/*.local.*
+
+# Terraform plan files can hold sensitive values
+*.tfplan

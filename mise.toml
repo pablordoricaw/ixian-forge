@@ -3,3 +3,59 @@
 terraform = "1.17.3"
 python = "3.15.2"
 uv = "0.13.13"
+
+[vars]
+# azurerm needs a subscription; take the one `az login` selected, so no id is committed.
+export_arm_subscription = 'export ARM_SUBSCRIPTION_ID="${ARM_SUBSCRIPTION_ID:-$(az account show --query id -o tsv)}"'
+
+[tasks."bootstrap:local"]
+description = "First run only: point the bootstrap root at local state"
+dir = "infra/bootstrap"
+run = """
+printf 'terraform {\\n  backend "local" {}\\n}\\n' > backend_override.tf
+terraform init -reconfigure -input=false
+"""
+
+[tasks."bootstrap:plan"]
+description = "Plan the bootstrap root (state resource group and storage account)"
+dir = "infra/bootstrap"
+run = """
+{{vars.export_arm_subscription}}
+terraform init -input=false
+terraform plan -out=bootstrap.tfplan
+"""
+
+[tasks."bootstrap:apply"]
+description = "Apply the plan saved by bootstrap:plan"
+dir = "infra/bootstrap"
+run = """
+{{vars.export_arm_subscription}}
+terraform apply bootstrap.tfplan
+rm -f bootstrap.tfplan
+"""
+
+[tasks."bootstrap:migrate"]
+description = "After the first apply: move bootstrap's local state into the state account"
+dir = "infra/bootstrap"
+run = """
+{{vars.export_arm_subscription}}
+rm -f backend_override.tf
+terraform init -migrate-state
+"""
+
+[tasks."platform:plan"]
+description = "Plan the platform root against the remote backend"
+dir = "infra/platform"
+run = """
+{{vars.export_arm_subscription}}
+terraform init -input=false
+terraform plan
+"""
+
+[tasks.test]
+description = "Bootstrap plan tests (mock provider) and the backend-block checks"
+run = """
+terraform -chdir=infra/bootstrap init -backend=false -input=false > /dev/null
+terraform -chdir=infra/bootstrap test
+python -m unittest discover -s tests -v
+"""
