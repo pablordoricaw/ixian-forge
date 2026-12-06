@@ -31,8 +31,9 @@ SECRET_ARGUMENTS = {
 
 
 def roots():
-    """Directories under infra/ that hold .tf files directly."""
-    return sorted({p.parent for p in INFRA.rglob("*.tf") if ".terraform" not in p.parts})
+    """Directories directly under infra/ that hold .tf files. Child modules
+    (infra/<root>/modules/...) share their root's state and have no backend."""
+    return sorted({p.parent for p in INFRA.glob("*/*.tf")})
 
 
 def committed_tf_files(root):
@@ -64,6 +65,12 @@ def arguments(body):
 class BackendBlocks(unittest.TestCase):
     def test_there_are_roots(self):
         self.assertIn(INFRA / "bootstrap", roots())
+
+    def test_the_account_root_is_a_root(self):
+        self.assertIn(INFRA / "account", roots())
+
+    def test_child_modules_are_not_roots(self):
+        self.assertFalse([r for r in roots() if "modules" in r.parts])
 
     def test_each_root_has_one_azurerm_backend(self):
         for root in roots():

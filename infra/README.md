@@ -4,6 +4,7 @@
 | --- | --- | --- |
 | [bootstrap](bootstrap/) | `bootstrap.tfstate` | `rg-ixian-forge-tfstate` and the `stixianforgetfstate` state account |
 | [platform](platform/) | `platform.tfstate` | `rg-ixian-forge-eastus2` and the serverless-only `adb-ixian-forge` workspace |
+| [account](account/) | `account.tfstate` | The `np-full-access` network policy, account previews and the `sp-cloud-agents` service principal |
 
 State lives in the `tfstate` container of `stixianforgetfstate`, in its own resource group, so tearing the platform down can never delete state. Each root's committed `backend "azurerm"` block names the full backend (ADR-0003). The account accepts no shared keys and no anonymous access: Terraform reaches it as the Operator through Entra ID (`use_azuread_auth = true`) with the Storage Blob Data Contributor role. No access key or SAS token ever goes in a backend block or any committed file.
 
@@ -16,7 +17,7 @@ A fresh setup comes up in this order. Each step needs the one before it.
 1. [Bootstrap root](#first-run-of-the-bootstrap-root): the state account.
 2. [Platform root](#the-platform-root): the workspace, which also creates the Databricks account.
 3. [Databricks account admin](#databricks-account-admin): manual, done once, after the Operator has signed in to the workspace. The Operator becomes account admin and gets a CLI account profile.
-4. Account root: account-level configuration, as the Operator through the account API. Not built yet (issue #5).
+4. [Account root](#the-account-root): account-level configuration, as the Operator through the account API.
 5. Workspace root: workspace settings and previews. Not built yet (issue #7).
 
 ## First run of the bootstrap root
@@ -99,13 +100,40 @@ databricks account workspaces list -p adb-pablordoricaw-account
 
 It should list `adb-ixian-forge`. The account-level `databricks` Terraform provider authenticates the same way: `auth_type = "azure-cli"` and `azure_tenant_id` (or `ARM_TENANT_ID`).
 
+## The account root
+
+The account root configures the Databricks account as the Operator, who is account admin. It needs the `adb-pablordoricaw-account` profile from the previous step on the Local Host it runs from: the provider takes the account ID and the pinned tenant from that profile and authenticates through the Azure CLI (ADR-0005), so neither is committed. It finds `adb-ixian-forge` by name in the account, so it fails if the platform root hasn't run.
+
+Its code is grouped into child modules, all in one state:
+
+| Module | What it holds |
+| --- | --- |
+| [network_policy](account/modules/network_policy/) | `np-full-access`, a named network policy with `FULL_ACCESS` egress, bound to the workspace (ADR-0002). Turning on serverless egress control shows up as drift. |
+| [previews](account/modules/previews/) | Account previews through the settings v2 API: Enhanced Unity AI Gateway (`ai_gateway_v2_preview`) is on. |
+| [identities](account/modules/identities/) | `sp-cloud-agents`, the Databricks-managed service principal Cloud Agents run as. It has no Entra app registration and no admin role, and is a plain user of the workspace. |
+
+```sh
+az login
+mise run account:plan       # review the plan
+mise run account:apply
+mise run account:plan       # a second plan should show no changes
+```
+
+A preview's settings v2 key comes from the settings metadata endpoint, which lists every preview with its `display_name`:
+
+```sh
+databricks api get /api/2.1/accounts/<account id>/settings-metadata -p adb-pablordoricaw-account
+```
+
+The OAuth secret of `sp-cloud-agents` is not created in Terraform, so no credential ever lands in state. Anything the Terraform provider can't express goes to the Python SDK first, then the raw REST API, as an idempotent reconcile script with a `--check` mode.
+
 ## Tests
 
 ```sh
 mise run test
 ```
 
-This runs the bootstrap and platform roots' `terraform test` suites against mock providers, plus the checks that every root's backend block is complete and holds no secret. `terraform test` keeps its own in-memory state and runs after `init -backend=false`, so it never reads or writes the remote state and needs no Azure login.
+This runs the bootstrap, platform and account roots' `terraform test` suites against mock providers, plus the checks that every root's backend block is complete and holds no secret. `terraform test` keeps its own in-memory state and runs after `init -backend=false`, so it never reads or writes the remote state and needs no Azure login.
 
 ## Recovering bootstrap
 

@@ -61,12 +61,32 @@ terraform apply platform.tfplan
 rm -f platform.tfplan
 """
 
+[tasks."account:plan"]
+description = "Plan the account root (network policy, previews, sp-cloud-agents) as the Operator"
+dir = "infra/account"
+run = """
+{{vars.export_arm_subscription}}
+terraform init -input=false
+terraform plan -out=account.tfplan
+"""
+
+[tasks."account:apply"]
+description = "Apply the plan saved by account:plan"
+dir = "infra/account"
+run = """
+{{vars.export_arm_subscription}}
+terraform apply account.tfplan
+rm -f account.tfplan
+"""
+
 [tasks.test]
-description = "Bootstrap and platform plan tests (mock providers) and the backend-block checks"
+description = "Bootstrap, platform and account plan tests (mock providers) and the backend-block checks"
 run = """
 terraform -chdir=infra/bootstrap init -backend=false -input=false > /dev/null
 terraform -chdir=infra/bootstrap test
 terraform -chdir=infra/platform init -backend=false -input=false > /dev/null
 terraform -chdir=infra/platform test
+terraform -chdir=infra/account init -backend=false -input=false > /dev/null
+terraform -chdir=infra/account test
 python -m unittest discover -s tests -v
 """
