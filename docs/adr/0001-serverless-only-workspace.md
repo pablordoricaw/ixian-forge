@@ -9,4 +9,4 @@ The Azure Databricks workspace is created as a serverless-only workspace (`compu
 ## Consequences
 
 - Classic clusters aren't available. If they are ever needed, they go in a second workspace rather than converting this one, which can't be done in place.
-- `azurerm_databricks_workspace` has no compute-mode argument, so the workspace is created through the `azapi` provider.
+- `azurerm_databricks_workspace` has no compute-mode argument, so the workspace is created through the `azapi` provider (ADR-0004).

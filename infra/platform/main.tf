@@ -23,7 +23,7 @@ resource "azurerm_resource_group" "platform" {
 }
 
 # Serverless-only workspace (ADR-0001). azurerm_databricks_workspace has no
-# compute-mode argument, so it goes through the ARM API. With computeMode =
+# compute-mode argument, so it goes through the ARM API (ADR-0004). With computeMode =
 # Serverless there is no VNet, no managed resource group and Databricks-managed
 # default storage; the API rejects classic-only properties. The first workspace
 # in the tenant also creates the Databricks account, and Unity Catalog assigns
