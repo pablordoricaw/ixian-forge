@@ -67,11 +67,21 @@ run "usage_is_blocked_at_1000_a_month" {
     error_message = "The budget must block Unity Gateway usage once shared spend reaches $1000 in a month."
   }
 
-  # The API takes BLOCK_USAGE only on the highest shared threshold of a period.
+  # The API takes BLOCK_USAGE on at most one shared alert per period, and only
+  # on the one with the highest threshold.
+  assert {
+    condition = length([
+      for alert in databricks_budget.unity_gateway.alert_configurations : alert
+      if anytrue([for action in alert.action_configurations : action.action_type == "BLOCK_USAGE"])
+    ]) == 1
+    error_message = "Only one alert may block usage."
+  }
+
   assert {
     condition = alltrue([
       for alert in databricks_budget.unity_gateway.alert_configurations :
-      tonumber(alert.quantity_threshold) <= 1000
+      tonumber(alert.quantity_threshold) < 1000
+      if alert.quantity_threshold != "1000"
     ])
     error_message = "The $1000 hard cap must be the budget's highest threshold."
   }

@@ -8,6 +8,9 @@
 # allows a block only on Unity Gateway budgets, and only on the highest shared
 # threshold of a period. Enforcement is approximate: requests already in flight
 # finish, so spend can pass $1000 a little before the block takes effect.
+#
+# The provider takes BLOCK_USAGE and the Unity Gateway resource type, so the
+# hard cap is plain Terraform and needs no reconcile script.
 resource "databricks_budget" "unity_gateway" {
   display_name  = "unity-gateway-monthly"
   resource_type = "BUDGET_RESOURCE_TYPE_UNITY_AI_GATEWAY"

@@ -138,7 +138,7 @@ The hard cap uses the budget's Block usage action, which is Beta. Enforcement is
 databricks account budgets list -p adb-pablordoricaw-account
 ```
 
-To lift a block before the month ends, raise the $1000 threshold in [modules/budget/main.tf](account/modules/budget/main.tf), then plan and apply. Don't edit the budget in the console, or the next plan will show drift.
+To lift a block before the month ends, raise the $1000 threshold in [modules/budget/main.tf](account/modules/budget/main.tf), along with its test (`tests/budget.tftest.hcl`) and this section, then plan and apply. Don't edit the budget in the console, or the next plan will show drift.
 
 ## Tests
 
