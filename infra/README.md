@@ -5,6 +5,7 @@
 | [bootstrap](bootstrap/) | `bootstrap.tfstate` | `rg-ixian-forge-tfstate` and the `stixianforgetfstate` state account |
 | [platform](platform/) | `platform.tfstate` | `rg-ixian-forge-eastus2` and the serverless-only `adb-ixian-forge` workspace |
 | [account](account/) | `account.tfstate` | The `np-full-access` network policy, account previews, the `sp-cloud-agents` service principal and the Unity Gateway budget |
+| [workspace](workspace/) | `workspace.tfstate` | Workspace settings (personal access tokens off, legacy access disabled) and workspace previews |
 
 State lives in the `tfstate` container of `stixianforgetfstate`, in its own resource group, so tearing the platform down can never delete state. Each root's committed `backend "azurerm"` block names the full backend (ADR-0003). The account accepts no shared keys and no anonymous access: Terraform reaches it as the Operator through Entra ID (`use_azuread_auth = true`) with the Storage Blob Data Contributor role. No access key or SAS token ever goes in a backend block or any committed file.
 
@@ -18,7 +19,7 @@ A fresh setup comes up in this order. Each step needs the one before it.
 2. [Platform root](#the-platform-root): the workspace, which also creates the Databricks account.
 3. [Databricks account admin](#databricks-account-admin): manual, done once, after the Operator has signed in to the workspace. The Operator becomes account admin and gets a CLI account profile.
 4. [Account root](#the-account-root): account-level configuration, as the Operator through the account API.
-5. Workspace root: workspace settings and previews. Not built yet (issue #7).
+5. [Workspace root](#the-workspace-root): workspace settings and previews, as the Operator through the workspace API.
 
 ## First run of the bootstrap root
 
@@ -140,13 +141,58 @@ databricks account budgets list -p adb-pablordoricaw-account
 
 To lift a block before the month ends, raise the $1000 threshold in [modules/budget/main.tf](account/modules/budget/main.tf), along with its test (`tests/budget.tftest.hcl`) and this section, then plan and apply. Don't edit the budget in the console, or the next plan will show drift.
 
+## The workspace root
+
+The workspace root configures `adb-ixian-forge` as the Operator, who is workspace admin. It needs the workspace profile in `~/.databrickscfg` on the Local Host it runs from. The provider takes the workspace URL from that profile, so it isn't committed. The profile signs in with Databricks OAuth through Entra ID, never with a personal access token. Create it once while logged in to the workspace in the browser:
+
+```sh
+databricks auth login --host "$(terraform -chdir=infra/platform output -raw workspace_url)" --profile adb-ixian-forge
+```
+
+Its code is grouped into child modules, all in one state:
+
+| Module | What it holds |
+| --- | --- |
+| [settings](workspace/modules/settings/) | Personal access tokens are off (`enableTokensConfig`), so the only ways in are Entra OAuth (the Operator, `ug`, `omni`) and OAuth for service principals. Legacy access is disabled (`disable_legacy_access`): no direct Hive metastore access, no fallback mode on external locations and no Databricks Runtime before 13.3 LTS. |
+| [previews](workspace/modules/previews/) | Workspace previews through the settings v2 API: Omnigent (`omnigents`) is on. |
+
+```sh
+az login
+mise run workspace:plan     # review the plan
+mise run workspace:apply
+mise run workspace:plan     # a second plan should show no changes
+```
+
+After the apply, check that creating a token fails, and that `<workspace_url>/omnigent` loads:
+
+```sh
+databricks tokens create --lifetime-seconds 300 -p adb-ixian-forge   # should be refused
+```
+
+A preview's settings v2 key comes from the settings metadata endpoint, which lists every preview with its `display_name`. It is paged, so follow `next_page_token`:
+
+```sh
+databricks api get "/api/2.1/settings-metadata?page_size=200" -p adb-ixian-forge
+```
+
+### The Databricks Sandbox preview
+
+The Databricks Sandbox preview isn't declared yet. Azure lists `eastus2` as a Sandbox region, but the settings metadata doesn't list the preview for this workspace, and its key, `lakebox`, is refused (checked December 2026):
+
+```sh
+databricks api get /api/2.1/settings/lakebox -p adb-ixian-forge
+# Preview lakebox is being rolled out in phases and is not yet available for current workspace.
+```
+
+Declaring it now would fail every apply. Once that call returns a value, add `lakebox` to [modules/previews](workspace/modules/previews/main.tf) the way `omnigents` is declared, with its test.
+
 ## Tests
 
 ```sh
 mise run test
 ```
 
-This runs the bootstrap, platform and account roots' `terraform test` suites against mock providers, plus the checks that every root's backend block is complete and holds no secret. `terraform test` keeps its own in-memory state and runs after `init -backend=false`, so it never reads or writes the remote state and needs no Azure login.
+This runs the bootstrap, platform, account and workspace roots' `terraform test` suites against mock providers, plus the checks that every root's backend block is complete and holds no secret. `terraform test` keeps its own in-memory state and runs after `init -backend=false`, so it never reads or writes the remote state and needs no Azure login.
 
 ## Recovering bootstrap
 
