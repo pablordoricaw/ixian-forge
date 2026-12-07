@@ -1,6 +1,6 @@
 # Workspace settings, through the settings v2 API. Find a setting's key with the
-# settings metadata endpoint:
-#   databricks api get /api/2.1/settings-metadata -p adb-ixian-forge
+# settings metadata endpoint, which is paged (follow next_page_token):
+#   databricks api get "/api/2.1/settings-metadata?page_size=200" -p adb-ixian-forge
 
 # Personal access tokens ("Personal access tokens" in settings metadata) are
 # off, so the only ways in are Entra OAuth (the Operator, ug, omni) and OAuth

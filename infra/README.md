@@ -163,11 +163,14 @@ mise run workspace:apply
 mise run workspace:plan     # a second plan should show no changes
 ```
 
-After the apply, check that creating a token fails, and that `<workspace_url>/omnigent` loads:
+After the apply, check that personal access tokens are really off, and that `<workspace_url>/omnigent` loads:
 
 ```sh
-databricks tokens create --lifetime-seconds 300 -p adb-ixian-forge   # should be refused
+databricks api get /api/2.1/settings/enableTokensConfig -p adb-ixian-forge   # boolean_val.value should be false
+databricks tokens create --lifetime-seconds 300 -p adb-ixian-forge         # should be refused
 ```
+
+`enableTokensConfig` is the only setting in either root declared `false`. The provider has had bugs that dropped a `false` from the request, which would leave tokens on and show drift on every plan. So check the setting itself, and don't skip the second plan.
 
 A preview's settings v2 key comes from the settings metadata endpoint, which lists every preview with its `display_name`. It is paged, so follow `next_page_token`:
 
@@ -177,7 +180,7 @@ databricks api get "/api/2.1/settings-metadata?page_size=200" -p adb-ixian-forge
 
 ### The Databricks Sandbox preview
 
-The Databricks Sandbox preview isn't declared yet. Azure lists `eastus2` as a Sandbox region, but the settings metadata doesn't list the preview for this workspace, and its key, `lakebox`, is refused (checked December 2026):
+The Databricks Sandbox preview isn't declared yet (issue #12). Azure [lists `eastus2` as a Sandbox region](https://learn.microsoft.com/en-us/azure/databricks/resources/feature-region-support), but the settings metadata doesn't list the preview for this workspace, and its key, `lakebox`, is refused (checked December 2026):
 
 ```sh
 databricks api get /api/2.1/settings/lakebox -p adb-ixian-forge

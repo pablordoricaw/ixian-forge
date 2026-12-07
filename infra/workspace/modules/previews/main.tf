@@ -1,11 +1,10 @@
 # Workspace previews, through the settings v2 API. Find a preview's key with the
-# settings metadata endpoint:
-#   databricks api get /api/2.1/settings-metadata -p adb-ixian-forge
+# settings metadata endpoint, which is paged (follow next_page_token):
+#   databricks api get "/api/2.1/settings-metadata?page_size=200" -p adb-ixian-forge
 #
-# The Databricks Sandbox preview belongs here too, but isn't declared yet: the
-# metadata doesn't list it, and its key, lakebox, is refused with "being rolled
-# out in phases and is not yet available for current workspace". Declaring it
-# would fail every apply until Databricks rolls it out to the workspace.
+# The Databricks Sandbox preview (lakebox) isn't declared yet: it hasn't rolled
+# out to the workspace. See "The Databricks Sandbox preview" in infra/README.md
+# and issue #12.
 
 # Omnigent ("Omnigent" in settings metadata): the meta-harness, served at
 # <workspace>/omnigent.
