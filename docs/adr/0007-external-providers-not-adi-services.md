@@ -21,7 +21,7 @@ This stays `proposed` until a spike (#15) shows Claude Code's Smart Routing real
 
 ## Consequences
 
-- External models are billed by Azure and Google Cloud, not Databricks. The `unity-gateway-monthly` budget doesn't cap those tokens, so each provider needs its own budget.
+- External models are billed by Azure and Google Cloud, not Databricks. The `unity-gateway-monthly` budget doesn't cap those tokens, so external spend needs its own limit. The Operator sets those limits in Unity Gateway, not as Azure or Google Cloud budgets (decided in #16).
 - The provider services live in `adb_ixian_forge`, not `system.ai`, so only principals granted `EXECUTE` on them can use them. Unlike `system.ai`, no `account users` grant opens them to everyone.
 - Foundry can authenticate with an Azure Unity Catalog service credential, so it needs no stored key. Gemini Enterprise needs a Google service account key or API key stored in the provider service. It never goes in a committed file or in Terraform state.
 - Gemini 4 Hydrogen needs a global endpoint, and the Gemini Enterprise provider service asks for a region. The spike finds out whether it accepts `global`.

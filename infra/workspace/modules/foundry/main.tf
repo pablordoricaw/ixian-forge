@@ -2,6 +2,12 @@
 # provider service that reaches the Foundry resource in the platform root with
 # no API key, and a model service on top of it that Smart Routing can pick.
 
+locals {
+  # The deployment name in the platform root's Foundry resource, which is the
+  # model's own name.
+  deployment = "gpt-6.1-sol"
+}
+
 # The Unity Catalog service credential the model provider service calls Foundry
 # with. It is the access connector's system-assigned managed identity, which
 # the platform root gives Cognitive Services OpenAI User on the Foundry
@@ -52,7 +58,7 @@ resource "databricks_ai_gateway_model_provider_service" "foundry" {
     # The deployment name in the platform root. Unity Gateway translates other
     # APIs, such as the Anthropic Messages API Claude Code speaks, to these.
     targets = [{
-      model            = "gpt-6.1-sol"
+      model            = local.deployment
       native_api_types = ["openai/v1/responses", "openai/v1/chat/completions"]
     }]
   }
@@ -75,7 +81,7 @@ resource "databricks_ai_gateway_model_service" "model" {
         external_model_config = {
           model_provider_service = databricks_ai_gateway_model_provider_service.foundry.name
           target = {
-            model = "gpt-6.1-sol"
+            model = local.deployment
           }
         }
       }]

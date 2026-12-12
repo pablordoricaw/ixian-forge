@@ -236,17 +236,11 @@ The docs leave three things open (issue #15). Check them in this order after the
 
    It must include `anthropic/v1/messages`. If it doesn't, Smart Routing can't use the model for Claude Code and ADR-0007 is revisited before anything else.
 2. **The `base_url` format.** The docs don't give it for Foundry. The module uses the resource's OpenAI v1 endpoint, `https://aif-ixian-forge.openai.azure.com/openai/v1`. If a query fails with a 404 from Foundry, try `https://aif-ixian-forge.services.ai.azure.com` or the same URL without `/openai/v1`. Changing it is an update, not a replacement.
-3. **Routing and traces.** Launch `ug claude` (Claude Code 2.1.290 or later) and give it work that spawns subagents. Find a subagent request that went to the model, and its trace:
-
-   ```sql
-   SELECT * FROM system.ai_gateway.usage
-   WHERE service_type = 'MODEL_PROVIDER_SERVICE' ORDER BY event_time DESC LIMIT 20;
-   -- then the same task in adb_ixian_forge.observability.unity_gateway_otel_spans
-   ```
+3. **Routing and traces.** Launch `ug claude` (Claude Code 2.1.290 or later) and give it work that spawns subagents. Find a subagent request that went to `adb_ixian_forge.models.gpt-6-1-sol` in `system.ai_gateway.usage` (provider-service traffic is logged there, but the docs don't say which `service_type` a request through a model service gets, so don't filter on it), then look for the same task in `adb_ixian_forge.observability.unity_gateway_otel_spans`.
 
    Smart Routing routes subagent tasks only, never the first prompt, and it may still pick a Claude model for every task. A test needs several subagent tasks.
 
-If all three hold, move ADR-0007 to `accepted`. If the first fails, revisit ADR-0007 and open a ticket to evaluate Databricks on AWS.
+If all three hold, move ADR-0007 to `accepted`. If the model can't serve the Messages API, or Smart Routing never picks it over several subagent tasks, revisit ADR-0007 and open a ticket to evaluate Databricks on AWS. Missing traces alone don't block ADR-0007: record them in #16 and follow up separately.
 
 ### The Databricks Sandbox preview
 
