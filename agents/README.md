@@ -13,7 +13,7 @@ Agent-facing configuration: what the [Coding Agent Configuration](../GLOSSARY.md
 
 Claude Code is the only agent and the default. It has:
 
-- **Smart Routing** over `system.ai.claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`. Smart Routing routes subagent tasks only, never the first prompt. Each candidate is named exactly, so a new model only joins after review. OpenAI, Gemini and other models need ADI Services (#14).
+- **Smart Routing** over `system.ai.claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`. Smart Routing routes subagent tasks only, never the first prompt. Each candidate is named exactly, so a new model only joins after review. OpenAI, Gemini and other non-Anthropic models come from external providers once the spike in #15 shows Smart Routing can use them (ADR-0007).
 - **Unified Tracing** on. Traces land in `adb_ixian_forge.observability.unity_gateway_otel_spans` once tracing is set up ([infra/README.md](../infra/README.md#unified-tracing)).
 - **MCP servers** from `system.ai.*`. That picks up every MCP service Databricks adds to `system.ai` later. `adb_ixian_forge.mcps.*` joins once it holds a service, because publishing refuses a schema with none.
 - **No skills** yet. The Databricks agent skills come from the `databricks` plugin until #13 publishes them to `adb_ixian_forge.skills`.
