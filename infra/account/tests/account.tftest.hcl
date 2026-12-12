@@ -18,6 +18,22 @@ override_data {
   }
 }
 
+# The root imports the metastore, and mock providers can't import: the
+# imported resource and the lookup its ID comes from are overridden instead.
+override_data {
+  target = data.databricks_metastore.this
+  values = {
+    metastore_id = "00000000-0000-0000-0000-000000000000"
+  }
+}
+
+override_resource {
+  target = module.metastore.databricks_metastore.this
+  values = {
+    id = "00000000-0000-0000-0000-000000000000"
+  }
+}
+
 run "the_root_configures_the_adb_ixian_forge_workspace" {
   command = plan
 

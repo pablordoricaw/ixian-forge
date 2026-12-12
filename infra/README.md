@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | [bootstrap](bootstrap/) | `bootstrap.tfstate` | `rg-ixian-forge-tfstate` and the `stixianforgetfstate` state account |
 | [platform](platform/) | `platform.tfstate` | `rg-ixian-forge-eastus2` and the serverless-only `adb-ixian-forge` workspace |
-| [account](account/) | `account.tfstate` | The `np-full-access` network policy, account previews, the `sp-cloud-agents` service principal and the Unity Gateway budget |
+| [account](account/) | `account.tfstate` | The `np-full-access` network policy, account previews, the `sp-cloud-agents` service principal, the Unity Gateway budget and the `metastore-admins` group that owns the metastore |
 | [workspace](workspace/) | `workspace.tfstate` | Workspace settings (personal access tokens off, legacy access disabled), workspace previews and the agent schemas |
 
 State lives in the `tfstate` container of `stixianforgetfstate`, in its own resource group, so tearing the platform down can never delete state. Each root's committed `backend "azurerm"` block names the full backend (ADR-0003). The account accepts no shared keys and no anonymous access: Terraform reaches it as the Operator through Entra ID (`use_azuread_auth = true`) with the Storage Blob Data Contributor role. No access key or SAS token ever goes in a backend block or any committed file.
@@ -114,6 +114,7 @@ Its code is grouped into child modules, all in one state:
 | [network_policy](account/modules/network_policy/) | `np-full-access`, a named network policy with `FULL_ACCESS` egress, bound to the workspace (ADR-0002). Turning on serverless egress control shows up as drift. |
 | [previews](account/modules/previews/) | Account previews through the settings v2 API: Enhanced Unity Gateway (`ai_gateway_v2_preview`) is on. |
 | [identities](account/modules/identities/) | `sp-cloud-agents`, the Databricks-managed service principal Cloud Agents run as. It has no Entra app registration and no admin role, and is a plain user of the workspace. |
+| [metastore](account/modules/metastore/) | The account group `metastore-admins`, with the Operator as its only member, owns the `eastus2` metastore Databricks created with the workspace (ADR-0006). The root imports the metastore only for that, and `prevent_destroy` stops Terraform from deleting or replacing it. Never delete or rename the module call: that would destroy the metastore with the guard gone. ADR-0006 gives the `removed` block to use instead. |
 | [budget](account/modules/budget/) | `unity-gateway-monthly`, the budget on all Unity Gateway spend in the account and the only cost guardrail. It emails the Operator at $500 a month. At $1000 a month it blocks further Unity Gateway requests and emails the Operator again. |
 
 ```sh
@@ -130,6 +131,8 @@ databricks api get /api/2.1/accounts/<account id>/settings-metadata -p adb-pablo
 ```
 
 The OAuth secret of `sp-cloud-agents` is not created in Terraform, so no credential ever lands in state.
+
+The first plan after the `metastore` module was added imports the metastore and should show one change to it: `owner` to `metastore-admins`. If it shows any other attribute of `databricks_metastore.this` changing, don't apply: declare the value the metastore reports instead (ADR-0006).
 
 ### The Unity Gateway budget
 
@@ -185,7 +188,7 @@ databricks api get "/api/2.1/settings-metadata?page_size=200" -p adb-ixian-forge
 
 Unity Gateway writes every Coding Agent's traces to one table, `adb_ixian_forge.observability.unity_gateway_otel_spans`. Pointing it there is a manual step: no Terraform resource, Databricks SDK call or documented API covers it (checked December 2026 against provider 1.146.0, SDK 0.173.0 and CLI 1.30.0). It happens once per metastore, after the workspace root has created the schema.
 
-1. Be a metastore admin, with `USE CATALOG`, `USE SCHEMA` and `CREATE TABLE` on `adb_ixian_forge.observability`. `databricks metastores summary -p adb-ixian-forge` shows the metastore's `owner`, and the Operator must be it or in it.
+1. Be a metastore admin, with `USE CATALOG`, `USE SCHEMA` and `CREATE TABLE` on `adb_ixian_forge.observability`. The Operator is one through `metastore-admins` once the account root has run: `databricks metastores summary -p adb-ixian-forge` should show `owner` `metastore-admins`.
 2. In the workspace, open **Unity Gateway** > **Observability** > **Traces** > **Configure tracing**. (The workspace's settings metadata calls it **Govern** > **Traces** > **Set up tracing**: the menu has moved before.)
 3. Select the catalog `adb_ixian_forge` and the schema `observability`, then **Save**. Databricks creates `unity_gateway_otel_spans`, so the table must not exist beforehand.
 

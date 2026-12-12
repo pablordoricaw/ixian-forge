@@ -64,7 +64,7 @@ rm -f platform.tfplan
 """
 
 [tasks."account:plan"]
-description = "Plan the account root (network policy, previews, sp-cloud-agents, Unity Gateway budget) as the Operator"
+description = "Plan the account root (network policy, previews, sp-cloud-agents, Unity Gateway budget, metastore-admins) as the Operator"
 dir = "infra/account"
 run = """
 {{vars.export_arm_subscription}}

@@ -47,3 +47,28 @@ module "budget" {
   source         = "./modules/budget"
   operator_email = var.operator_email
 }
+
+# The metastore Databricks created for eastus2 with the workspace. It's looked
+# up by name, so its ID isn't committed, and imported so the metastore module
+# can make metastore-admins its owner (ADR-0006). Once imported, the import
+# block is a no-op.
+locals {
+  metastore_name   = "metastore_azure_eastus2"
+  metastore_region = "eastus2"
+}
+
+data "databricks_metastore" "this" {
+  name = local.metastore_name
+}
+
+import {
+  to = module.metastore.databricks_metastore.this
+  id = data.databricks_metastore.this.metastore_id
+}
+
+module "metastore" {
+  source         = "./modules/metastore"
+  operator_email = var.operator_email
+  metastore_name = local.metastore_name
+  region         = local.metastore_region
+}
