@@ -72,6 +72,9 @@ class BackendBlocks(unittest.TestCase):
     def test_the_workspace_root_is_a_root(self):
         self.assertIn(INFRA / "workspace", roots())
 
+    def test_the_gcp_root_is_a_root(self):
+        self.assertIn(INFRA / "gcp", roots())
+
     def test_child_modules_are_not_roots(self):
         self.assertFalse([r for r in roots() if "modules" in r.parts])
 

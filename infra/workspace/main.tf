@@ -50,3 +50,11 @@ module "anthropic" {
   schema   = module.schemas.models
   operator = data.databricks_current_user.operator.user_name
 }
+
+module "gemini" {
+  source = "./modules/gemini"
+
+  schema            = module.schemas.models
+  gemini_project_id = var.gemini_project_id
+  operator          = data.databricks_current_user.operator.user_name
+}

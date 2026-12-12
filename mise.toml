@@ -9,6 +9,11 @@ uv = "0.13.13"
 export_arm_subscription = 'export ARM_SUBSCRIPTION_ID="${ARM_SUBSCRIPTION_ID:-$(az account show --query id -o tsv)}"'
 # The Unity Gateway budget emails the Operator: take the address `az login` signed in as, so it isn't committed.
 export_operator_email = 'export TF_VAR_operator_email="${TF_VAR_operator_email:-$(az account show --query user.name -o tsv)}"'
+# The Gemini project (ADR-0007): take the one `gcloud config set project` selected, so its id isn't committed.
+export_gcp_project = 'export TF_VAR_project_id="${TF_VAR_project_id:-$(gcloud config get-value project 2>/dev/null)}"'
+export_gemini_project = 'export TF_VAR_gemini_project_id="${TF_VAR_gemini_project_id:-$(gcloud config get-value project 2>/dev/null)}"'
+# The Operator's first open Cloud Billing account, so its id isn't committed.
+export_gcp_billing_account = 'export TF_VAR_billing_account="${TF_VAR_billing_account:-$(gcloud billing accounts list --filter=open=true --format="value(name.basename())" --limit=1)}"'
 
 [tasks."bootstrap:local"]
 description = "First run only: point the bootstrap root at local state"
@@ -82,11 +87,32 @@ terraform apply account.tfplan
 rm -f account.tfplan
 """
 
+[tasks."gcp:plan"]
+description = "Plan the gcp root (the Gemini project, its billing link, Vertex AI and the key's service account) as the Operator"
+dir = "infra/gcp"
+run = """
+{{vars.export_arm_subscription}}
+{{vars.export_gcp_project}}
+{{vars.export_gcp_billing_account}}
+terraform init -input=false
+terraform plan -out=gcp.tfplan
+"""
+
+[tasks."gcp:apply"]
+description = "Apply the plan saved by gcp:plan"
+dir = "infra/gcp"
+run = """
+{{vars.export_arm_subscription}}
+terraform apply gcp.tfplan
+rm -f gcp.tfplan
+"""
+
 [tasks."workspace:plan"]
-description = "Plan the workspace root (PATs off, legacy access disabled, workspace previews, agent schemas, Foundry and Anthropic model services) as the Operator"
+description = "Plan the workspace root (PATs off, legacy access disabled, workspace previews, agent schemas, Foundry, Anthropic and Gemini model services) as the Operator"
 dir = "infra/workspace"
 run = """
 {{vars.export_arm_subscription}}
+{{vars.export_gemini_project}}
 terraform init -input=false
 terraform plan -out=workspace.tfplan
 """
@@ -109,7 +135,7 @@ description = "Symlink agents/laptop (common plus this OS) into the home directo
 run = "python agents/link_laptop_config.py"
 
 [tasks.test]
-description = "Bootstrap, platform, account and workspace plan tests (mock providers), the backend-block checks and the agents tests"
+description = "Bootstrap, platform, account, workspace and gcp plan tests (mock providers), the backend-block checks and the agents tests"
 run = """
 terraform -chdir=infra/bootstrap init -backend=false -input=false > /dev/null
 terraform -chdir=infra/bootstrap test
@@ -119,5 +145,7 @@ terraform -chdir=infra/account init -backend=false -input=false > /dev/null
 terraform -chdir=infra/account test
 terraform -chdir=infra/workspace init -backend=false -input=false > /dev/null
 terraform -chdir=infra/workspace test
+terraform -chdir=infra/gcp init -backend=false -input=false > /dev/null
+terraform -chdir=infra/gcp test
 python -m unittest discover -s tests -v
 """

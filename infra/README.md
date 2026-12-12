@@ -5,7 +5,8 @@
 | [bootstrap](bootstrap/) | `bootstrap.tfstate` | `rg-ixian-forge-tfstate` and the `stixianforgetfstate` state account |
 | [platform](platform/) | `platform.tfstate` | `rg-ixian-forge-eastus2`, the serverless-only `adb-ixian-forge` workspace, and the Microsoft Foundry resource with its model deployments and access connector |
 | [account](account/) | `account.tfstate` | The `np-full-access` network policy, account previews, the `sp-cloud-agents` service principal, the Unity Gateway budget and the `metastore-admins` group that owns the metastore |
-| [workspace](workspace/) | `workspace.tfstate` | Workspace settings (personal access tokens off, legacy access disabled), workspace previews, the agent schemas, the Foundry model provider service and model services, and the Anthropic model provider service and model services |
+| [workspace](workspace/) | `workspace.tfstate` | Workspace settings (personal access tokens off, legacy access disabled), workspace previews, the agent schemas, the Foundry model provider service and model services, the Anthropic model provider service and model services, and the Gemini Enterprise model provider service and model service |
+| [gcp](gcp/) | `gcp.tfstate` | The Google Cloud project that serves Gemini: its billing link, Vertex AI and the API key's service account |
 
 State lives in the `tfstate` container of `stixianforgetfstate`, in its own resource group, so tearing the platform down can never delete state. Each root's committed `backend "azurerm"` block names the full backend (ADR-0003). The account accepts no shared keys and no anonymous access: Terraform reaches it as the Operator through Entra ID (`use_azuread_auth = true`) with the Storage Blob Data Contributor role. No access key or SAS token ever goes in a backend block or any committed file.
 
@@ -21,7 +22,8 @@ A fresh setup comes up in this order. Each step needs the one before it.
 4. [Account root](#the-account-root): account-level configuration, as the Operator through the account API.
 5. [Workspace root](#the-workspace-root): workspace settings, previews and the Foundry model services, as the Operator through the workspace API.
 6. [Unified Tracing](#unified-tracing): manual, done once, after the workspace root has created the `observability` schema.
-7. The Coding Agent Configuration and the Local Hosts: [agents/README.md](../agents/README.md).
+7. [Gemini Enterprise](#gemini-enterprise): the gcp root, the API key made by hand and the Gemini services in the workspace root.
+8. The Coding Agent Configuration and the Local Hosts: [agents/README.md](../agents/README.md).
 
 ## First run of the bootstrap root
 
@@ -165,6 +167,7 @@ Its code is grouped into child modules, all in one state:
 | [schemas](workspace/modules/schemas/) | Schemas in `adb_ixian_forge`: `observability` for Unified Tracing, `mcps` and `skills` for the Coding Agents' own MCP services and skills (both empty for now), and `models` for the Unity Gateway services in front of external model providers. |
 | [foundry](workspace/modules/foundry/) | The Unity Gateway side of Microsoft Foundry: the `ac-ixian-forge-foundry` service credential, the `microsoft_foundry` model provider service, one model service per Foundry model, and `EXECUTE` on all of them for the Operator. See [Microsoft Foundry](#microsoft-foundry). |
 | [anthropic](workspace/modules/anthropic/) | The `anthropic_subscription` model provider service, a model service for each of its models (`adb_ixian_forge.models.claude-opus-5-6`, `claude-sonnet-5-6` and `claude-haiku-5-5`), and `EXECUTE` on all of them for the Operator. The provider service relays each caller's own Claude subscription (Pro, Max, Team or Enterprise), so it stores no credential, and the subscription's limits apply. It serves only requests that carry a Claude login, such as `ug claude`, so not a service principal's. |
+| [gemini](workspace/modules/gemini/) | Gemini Enterprise (ADR-0007): the `gemini_enterprise` model provider service and the `gemini_4_hydrogen` model service on top of it, with `EXECUTE` on both for the Operator. See [Gemini Enterprise](#gemini-enterprise). |
 
 ```sh
 az login
@@ -250,6 +253,83 @@ Check these in order after changing the Foundry models. For #16, the models answ
 
 Smart Routing isn't part of the test. Databricks blocks `system.ai.openjev-qwen35-4b`, the model that makes its routing decisions, so it is off for both agents (ADR-0007, #16).
 
+### Gemini Enterprise
+
+Gemini comes from Vertex AI in a Google Cloud project in the Operator's personal account, behind a Unity Gateway model provider service (ADR-0007). It takes three roots' worth of steps and one key made by hand, in this order.
+
+Install the Google Cloud CLI first. Like `az`, it isn't pinned in `mise.toml`.
+
+#### The gcp root
+
+The gcp root creates the project, links it to the Operator's billing account, enables Vertex AI (and the APIs the key and its service account need), and creates `sa-unity-gateway`, the service account the key is bound to. Its only role is `geminiCaller`, a custom role that can call models (`aiplatform.endpoints.predict`) and nothing else. State goes in the Azure state account like every other root, so `az login` is needed too.
+
+Neither the project ID nor the billing account ID is committed. Choose a project ID (6 to 30 characters, lowercase, globally unique), then:
+
+```sh
+az login
+gcloud auth login
+gcloud auth application-default login   # the google provider signs in with these
+gcloud config set project <project id>  # the project doesn't exist yet: gcloud warns, and that's expected
+mise run gcp:plan                        # review the plan
+mise run gcp:apply
+mise run gcp:plan                        # a second plan should show no changes
+```
+
+`gcp:plan` takes the project from `gcloud config get-value project` and the billing account from the first open one `gcloud billing accounts list` shows. To use others, set `TF_VAR_project_id` and `TF_VAR_billing_account`. The project has `deletion_policy = "PREVENT"`, so Terraform refuses to delete it.
+
+The root declares no Google Cloud budget: every model budget lives in Unity Gateway. Whether the `unity-gateway-monthly` budget counts Gemini tokens, which Google bills, is still open (#18). Until that's settled, no budget covers Gemini spend.
+
+#### The API key
+
+From an Azure workspace the Gemini Enterprise provider service takes only an API key: service credentials work only on GCP-hosted workspaces. ADR-0007 keeps the key out of Terraform state, so the Operator makes it by hand, bound to `sa-unity-gateway` and limited to Vertex AI, and stores it straight into a Unity Catalog secret. It never goes in a file or on a command line: `printf` is a shell builtin, and `jq` reads the key from stdin.
+
+The secret lives in `adb_ixian_forge.models`, so the workspace root must have created that schema first. On the first bring-up, apply just the schemas:
+
+```sh
+export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"   # what the mise tasks export
+export TF_VAR_gemini_project_id="$(gcloud config get-value project)"
+terraform -chdir=infra/workspace init -input=false
+terraform -chdir=infra/workspace apply -target=module.schemas
+```
+
+Then create the key and the secret:
+
+```sh
+project="$(gcloud config get-value project)"
+key="$(gcloud services api-keys create --project "$project" \
+  --display-name=unity-gateway \
+  --api-target=service=aiplatform.googleapis.com \
+  --service-account="sa-unity-gateway@$project.iam.gserviceaccount.com" \
+  --format='value(response.keyString)')"
+printf '%s' "$key" \
+  | jq -Rs '{name: "gemini_enterprise_api_key", catalog_name: "adb_ixian_forge", schema_name: "models", value: .,
+    comment: "API key for the gemini_enterprise model provider service, bound to sa-unity-gateway."}' \
+  | databricks secrets-uc create-secret --json @/dev/stdin -p adb-ixian-forge
+unset key
+```
+
+The Operator owns the secret, and so keeps `READ SECRET` on it, which the provider service's owner needs. Nobody else needs any privilege on it: callers only need `EXECUTE` on the services. Check it exists, without its value, with `databricks secrets-uc get-secret adb_ixian_forge.models.gemini_enterprise_api_key -p adb-ixian-forge`.
+
+To rotate the key, create a new one the same way, replace the secret's value with `update-secret`, then delete the old key with `gcloud services api-keys delete`.
+
+#### The Gemini services
+
+`mise run workspace:plan` (which takes the project the same way `gcp:plan` does) and `mise run workspace:apply` then create:
+
+- `adb_ixian_forge.models.gemini_enterprise`, the model provider service. It calls the project's Vertex AI in the `global` region with the key from the secret, and exposes only `gemini-4-hydrogen`, with its native API type set to `anthropic/v1/messages`, which most likely has to change (below). It forwards no headers, query parameters or unmanaged paths.
+- `adb_ixian_forge.models.gemini_4_hydrogen`, the model service with that one model as its only destination, and no fallback.
+- `EXECUTE` for the Operator on both.
+
+Three things are still unproven, and issue #17 records what the first apply finds:
+
+- **`region: global`.** Gemini 4 Hydrogen is served only from `global` and the `us` and `eu` multi-regions, never a single region such as `us-central1`. If `global` is refused, try `us` in [modules/gemini](workspace/modules/gemini/main.tf). Gemini 4 Carbon and Neon have the same locations and are for verified enterprise customers only, so they are no way around it.
+- **The native API type.** It was chosen for Claude Code, but Unity Gateway refuses Messages requests to the Foundry models (#16, ADR-0007), so Gemini most likely needs its own API type and an agent that speaks it.
+- **The key binding.** If the provider service is refused with a bound key, find out whether Vertex AI accepts an unbound key limited to `aiplatform.googleapis.com`, and record it in #17.
+
+The provider type can't be changed after creation, and an update can't switch between key and credential authentication.
+
+No Coding Agent uses Gemini yet, so the Coding Agent Configuration doesn't name it (ADR-0007).
+
 ### The Databricks Sandbox preview
 
 The Databricks Sandbox preview isn't declared yet (issue #12). Azure [lists `eastus2` as a Sandbox region](https://learn.microsoft.com/en-us/azure/databricks/resources/feature-region-support), but the settings metadata doesn't list the preview for this workspace, and its key, `lakebox`, is refused (checked December 2026):
@@ -267,7 +347,7 @@ Declaring it now would fail every apply. Once that call returns a value, add `la
 mise run test
 ```
 
-This runs the bootstrap, platform, account and workspace roots' `terraform test` suites against mock providers, plus the checks that every root's backend block is complete and holds no secret. `terraform test` keeps its own in-memory state and runs after `init -backend=false`, so it never reads or writes the remote state and needs no Azure login.
+This runs the bootstrap, platform, account, workspace and gcp roots' `terraform test` suites against mock providers, plus the checks that every root's backend block is complete and holds no secret. `terraform test` keeps its own in-memory state and runs after `init -backend=false`, so it never reads or writes the remote state and needs no Azure or Google Cloud login.
 
 ## Recovering bootstrap
 
