@@ -85,8 +85,8 @@ run "the_model_provider_service_reaches_foundry_with_no_key" {
   }
 
   assert {
-    condition     = [for target in databricks_ai_gateway_model_provider_service.foundry.config.targets : target.model] == ["gpt-6.1-sol"]
-    error_message = "The model provider service's only target must be the gpt-6.1-sol deployment."
+    condition     = toset([for target in databricks_ai_gateway_model_provider_service.foundry.config.targets : target.model]) == toset(["gpt-6.1-sol", "gpt-6-astra", "gpt-6-luna"])
+    error_message = "The model provider service's targets must be exactly the gpt-6.1-sol, gpt-6-astra and gpt-6-luna deployments."
   }
 
   assert {
@@ -99,7 +99,7 @@ run "the_model_provider_service_reaches_foundry_with_no_key" {
   }
 }
 
-run "the_model_service_routes_to_one_foundry_model" {
+run "each_model_service_routes_to_one_foundry_model" {
   command = plan
 
   override_resource {
@@ -114,48 +114,50 @@ run "the_model_service_routes_to_one_foundry_model" {
     source = "./modules/foundry"
   }
 
+  # The Smart Routing candidates in agents/coding-agent-config.json are
+  # adb_ixian_forge.models.<id>: periods aren't allowed in the id.
   assert {
-    condition     = databricks_ai_gateway_model_service.model.parent == "schemas/adb_ixian_forge.models"
-    error_message = "The model service must live in adb_ixian_forge.models."
+    condition = {
+      for deployment, service in databricks_ai_gateway_model_service.models :
+      deployment => service.model_service_id
+      } == {
+      "gpt-6.1-sol" = "gpt-6-1-sol"
+      "gpt-6-astra" = "gpt-6-astra"
+      "gpt-6-luna"  = "gpt-6-luna"
+    }
+    error_message = "There must be one model service per deployment: gpt-6-1-sol, gpt-6-astra and gpt-6-luna."
   }
 
-  # The Smart Routing candidate in agents/coding-agent-config.json is
-  # adb_ixian_forge.models.gpt-6-1-sol: periods aren't allowed in the id.
   assert {
-    condition     = databricks_ai_gateway_model_service.model.model_service_id == "gpt-6-1-sol"
-    error_message = "The model service must be named gpt-6-1-sol."
+    condition     = alltrue([for service in databricks_ai_gateway_model_service.models : service.parent == "schemas/adb_ixian_forge.models"])
+    error_message = "Every model service must live in adb_ixian_forge.models."
   }
 
   # Smart Routing ignores fallbacks: each candidate must resolve to exactly one model.
   assert {
-    condition     = length(databricks_ai_gateway_model_service.model.config.routing.destinations) == 1
-    error_message = "The model service must have exactly one destination: Smart Routing ignores the rest."
+    condition = alltrue([
+      for service in databricks_ai_gateway_model_service.models :
+      length(service.config.routing.destinations) == 1 && service.config.routing.fallback == null
+    ])
+    error_message = "Every model service must have exactly one destination and no fallback: Smart Routing ignores the rest."
   }
 
   assert {
-    condition     = databricks_ai_gateway_model_service.model.config.routing.fallback == null
-    error_message = "The model service must have no fallback: Smart Routing ignores it."
-  }
-
-  assert {
-    condition = (
-      databricks_ai_gateway_model_service.model.config.routing.destinations[0].destination_type == "DESTINATION_TYPE_EXTERNAL_FOUNDATION_MODEL" &&
-      databricks_ai_gateway_model_service.model.config.routing.destinations[0].external_model_config.model_provider_service == "model-provider-services/adb_ixian_forge.models.foundry" &&
-      databricks_ai_gateway_model_service.model.config.routing.destinations[0].external_model_config.target.model == "gpt-6.1-sol"
-    )
-    error_message = "The model service's destination must be gpt-6.1-sol behind the foundry model provider service."
-  }
-
-  assert {
-    condition     = databricks_ai_gateway_model_service.model.config.routing.destinations[0].traffic_percentage == 100
-    error_message = "The model service's one destination must take all traffic."
+    condition = alltrue([
+      for deployment, service in databricks_ai_gateway_model_service.models :
+      service.config.routing.destinations[0].destination_type == "DESTINATION_TYPE_EXTERNAL_FOUNDATION_MODEL" &&
+      service.config.routing.destinations[0].external_model_config.model_provider_service == "model-provider-services/adb_ixian_forge.models.foundry" &&
+      service.config.routing.destinations[0].external_model_config.target.model == deployment &&
+      service.config.routing.destinations[0].traffic_percentage == 100
+    ])
+    error_message = "Every model service must send all its traffic to its own deployment behind the foundry model provider service."
   }
 }
 
 # Smart Routing fails at launch without EXECUTE on every candidate, and
-# agents:publish refuses to publish without it. The Operator owns both services
-# as their creator; the explicit grant keeps EXECUTE if ownership moves.
-run "the_operator_holds_execute_on_both_services" {
+# agents:publish refuses to publish without it. The Operator owns the services
+# as their creator; the explicit grants keep EXECUTE if ownership moves.
+run "the_operator_holds_execute_on_every_service" {
   command = plan
 
   override_resource {
@@ -163,14 +165,6 @@ run "the_operator_holds_execute_on_both_services" {
     override_during = plan
     values = {
       name = "model-provider-services/adb_ixian_forge.models.foundry"
-    }
-  }
-
-  override_resource {
-    target          = databricks_ai_gateway_model_service.model
-    override_during = plan
-    values = {
-      name = "model-services/adb_ixian_forge.models.gpt-6-1-sol"
     }
   }
 
@@ -188,11 +182,15 @@ run "the_operator_holds_execute_on_both_services" {
   }
 
   assert {
-    condition = (
-      databricks_grant.model_service_execute.model_service == "model-services/adb_ixian_forge.models.gpt-6-1-sol" &&
-      databricks_grant.model_service_execute.principal == "operator@example.com" &&
-      toset(databricks_grant.model_service_execute.privileges) == toset(["EXECUTE"])
-    )
-    error_message = "The Operator must hold EXECUTE, and only EXECUTE, on the gpt-6-1-sol model service."
+    condition     = toset(keys(databricks_grant.model_service_execute)) == toset(keys(databricks_ai_gateway_model_service.models))
+    error_message = "There must be one EXECUTE grant per model service."
+  }
+
+  assert {
+    condition = alltrue([
+      for grant in databricks_grant.model_service_execute :
+      grant.principal == "operator@example.com" && toset(grant.privileges) == toset(["EXECUTE"])
+    ])
+    error_message = "The Operator must hold EXECUTE, and only EXECUTE, on every model service."
   }
 }

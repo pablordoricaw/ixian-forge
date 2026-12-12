@@ -9,6 +9,6 @@ variable "schema" {
 }
 
 variable "operator" {
-  description = "User name of the Operator, who gets EXECUTE on the model provider service and the model service."
+  description = "User name of the Operator, who gets EXECUTE on the model provider service and every model service."
   type        = string
 }

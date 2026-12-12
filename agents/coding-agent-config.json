@@ -9,7 +9,9 @@
             "system.ai.claude-opus-5-5",
             "system.ai.claude-sonnet-5-5",
             "system.ai.claude-haiku-5-5",
-            "adb_ixian_forge.models.gpt-6-1-sol"
+            "adb_ixian_forge.models.gpt-6-1-sol",
+            "adb_ixian_forge.models.gpt-6-astra",
+            "adb_ixian_forge.models.gpt-6-luna"
           ]
         },
         "default_models": {

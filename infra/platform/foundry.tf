@@ -31,20 +31,33 @@ resource "azapi_resource" "foundry" {
   response_export_values = []
 }
 
-# The one model the Unity Gateway can reach in Foundry, named after the model
-# so the model provider service's target can name it. A new model version
-# changes what Smart Routing picks, so it is bumped here, never automatically.
+# The models the Unity Gateway can reach in Foundry, each a Smart Routing
+# candidate. Each deployment is named after its model, because the model
+# provider service's targets name deployments. The gpt-6.2 models aren't offered
+# in East US 2 yet (checked 2026-12-12), so these are the newest that are. A new
+# model version changes what Smart Routing picks, so versions are bumped here,
+# never automatically.
+locals {
+  foundry_models = {
+    "gpt-6.1-sol" = "2026-09-29"
+    "gpt-6-astra" = "2026-09-03"
+    "gpt-6-luna"  = "2026-09-22"
+  }
+}
+
 # Capacity is in thousands of tokens per minute: 100K of the 250K GlobalStandard
-# quota East US 2 gives this subscription.
-resource "azurerm_cognitive_deployment" "model" {
-  name                   = "gpt-6.1-sol"
+# quota East US 2 gives this subscription for each model.
+resource "azurerm_cognitive_deployment" "models" {
+  for_each = local.foundry_models
+
+  name                   = each.key
   cognitive_account_id   = azapi_resource.foundry.id
   version_upgrade_option = "NoAutoUpgrade"
 
   model {
     format  = "OpenAI"
-    name    = "gpt-6.1-sol"
-    version = "2026-09-29"
+    name    = each.key
+    version = each.value
   }
 
   sku {

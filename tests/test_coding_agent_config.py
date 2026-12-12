@@ -71,10 +71,18 @@ class CodingAgentConfig(unittest.TestCase):
                 self.assertNotIn("*", source)
                 self.assertEqual(len(source.split(".")), 3)
 
-    def test_the_foundry_model_is_a_smart_routing_candidate(self):
-        # issue #16: gpt-6.1-sol in Microsoft Foundry, behind a model service
-        # with exactly one destination (infra/workspace/modules/foundry).
-        self.assertIn("adb_ixian_forge.models.gpt-6-1-sol", claude_code(load())["models"]["sources"])
+    def test_the_foundry_models_are_smart_routing_candidates(self):
+        # issue #16: gpt-6.1-sol, gpt-6-astra and gpt-6-luna in Microsoft
+        # Foundry, each behind a model service with exactly one destination
+        # (infra/workspace/modules/foundry).
+        sources = claude_code(load())["models"]["sources"]
+        for source in (
+            "adb_ixian_forge.models.gpt-6-1-sol",
+            "adb_ixian_forge.models.gpt-6-astra",
+            "adb_ixian_forge.models.gpt-6-luna",
+        ):
+            with self.subTest(source=source):
+                self.assertIn(source, sources)
 
     def test_the_default_models_are_claude(self):
         # Smart Routing picks a model per subagent task only. The first prompt

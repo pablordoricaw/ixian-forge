@@ -62,7 +62,7 @@ run "foundry_is_a_keyless_ai_services_account_next_to_the_workspace" {
   }
 }
 
-run "foundry_serves_one_pinned_openai_model" {
+run "foundry_serves_three_pinned_openai_models" {
   command = plan
 
   override_resource {
@@ -73,39 +73,40 @@ run "foundry_serves_one_pinned_openai_model" {
     }
   }
 
+  # Each deployment is named after its model, because the model provider
+  # service's targets name deployments. The gpt-6.2 models aren't offered in
+  # East US 2 yet (checked 2026-12-12), so these are the newest that are.
   assert {
-    condition     = azurerm_cognitive_deployment.model.cognitive_account_id == "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ixian-forge-eastus2/providers/Microsoft.CognitiveServices/accounts/aif-ixian-forge"
-    error_message = "The deployment must live on the Foundry resource."
+    condition = {
+      for name, deployment in azurerm_cognitive_deployment.models :
+      name => "${deployment.model[0].format}/${deployment.model[0].name}@${deployment.model[0].version}"
+      } == {
+      "gpt-6.1-sol" = "OpenAI/gpt-6.1-sol@2026-09-29"
+      "gpt-6-astra" = "OpenAI/gpt-6-astra@2026-09-03"
+      "gpt-6-luna"  = "OpenAI/gpt-6-luna@2026-09-22"
+    }
+    error_message = "Foundry must serve exactly gpt-6.1-sol (2026-09-29), gpt-6-astra (2026-09-03) and gpt-6-luna (2026-09-22), each deployment named after its model."
   }
 
-  # The deployment name is what the model provider service's target names, so
-  # it is the model's own name.
   assert {
-    condition     = azurerm_cognitive_deployment.model.name == "gpt-6.1-sol"
-    error_message = "The deployment must be named after its model, gpt-6.1-sol."
-  }
-
-  assert {
-    condition = (
-      azurerm_cognitive_deployment.model.model[0].format == "OpenAI" &&
-      azurerm_cognitive_deployment.model.model[0].name == "gpt-6.1-sol" &&
-      azurerm_cognitive_deployment.model.model[0].version == "2026-09-29"
-    )
-    error_message = "The deployment must serve OpenAI gpt-6.1-sol, version 2026-09-29."
+    condition = alltrue([
+      for deployment in azurerm_cognitive_deployment.models :
+      deployment.cognitive_account_id == "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ixian-forge-eastus2/providers/Microsoft.CognitiveServices/accounts/aif-ixian-forge"
+    ])
+    error_message = "Every deployment must live on the Foundry resource."
   }
 
   # A new model version changes what Smart Routing picks, so it is a reviewed
   # change in code, never an automatic upgrade.
   assert {
-    condition     = azurerm_cognitive_deployment.model.version_upgrade_option == "NoAutoUpgrade"
-    error_message = "The model version must not upgrade automatically."
+    condition     = alltrue([for deployment in azurerm_cognitive_deployment.models : deployment.version_upgrade_option == "NoAutoUpgrade"])
+    error_message = "No model version may upgrade automatically."
   }
 
-  # Pay per token. East US 2 offers gpt-6.1-sol as GlobalStandard or
-  # DataZoneStandard; GlobalStandard has the larger quota.
+  # Pay per token. GlobalStandard has the larger quota in East US 2.
   assert {
-    condition     = azurerm_cognitive_deployment.model.sku[0].name == "GlobalStandard"
-    error_message = "The deployment must be pay-per-token GlobalStandard."
+    condition     = alltrue([for deployment in azurerm_cognitive_deployment.models : deployment.sku[0].name == "GlobalStandard"])
+    error_message = "Every deployment must be pay-per-token GlobalStandard."
   }
 }
 

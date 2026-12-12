@@ -1,11 +1,17 @@
 # Microsoft Foundry behind the Unity Gateway (ADR-0007, issue #16): a model
 # provider service that reaches the Foundry resource in the platform root with
-# no API key, and a model service on top of it that Smart Routing can pick.
+# no API key, and one model service per model on top of it, each a Smart
+# Routing candidate.
 
 locals {
-  # The deployment name in the platform root's Foundry resource, which is the
-  # model's own name.
-  deployment = "gpt-6.1-sol"
+  # The deployments in the platform root's Foundry resource, each named after
+  # its model, and the model service in front of each: periods aren't allowed
+  # in a model service id.
+  deployments = {
+    "gpt-6.1-sol" = "gpt-6-1-sol"
+    "gpt-6-astra" = "gpt-6-astra"
+    "gpt-6-luna"  = "gpt-6-luna"
+  }
 }
 
 # The Unity Catalog service credential the model provider service calls Foundry
@@ -31,7 +37,7 @@ resource "databricks_credential" "foundry" {
 # where Foundry serves OpenAI models by deployment name. The live test in #16
 # confirms it.
 #
-# Only the reviewed deployment is a target, and nothing is forwarded to Foundry
+# Only the reviewed deployments are targets, and nothing is forwarded to Foundry
 # beyond the requests Unity Gateway understands.
 resource "databricks_ai_gateway_model_provider_service" "foundry" {
   parent                    = "schemas/${var.schema}"
@@ -55,22 +61,24 @@ resource "databricks_ai_gateway_model_provider_service" "foundry" {
     forward_query_parameters = false
     forward_unmanaged_paths  = false
 
-    # The deployment name in the platform root. Unity Gateway translates other
-    # APIs, such as the Anthropic Messages API Claude Code speaks, to these.
-    targets = [{
-      model            = local.deployment
+    # Unity Gateway translates other APIs, such as the Anthropic Messages API
+    # Claude Code speaks, to these.
+    targets = [for deployment in keys(local.deployments) : {
+      model            = deployment
       native_api_types = ["openai/v1/responses", "openai/v1/chat/completions"]
     }]
   }
 }
 
-# The model service Smart Routing picks: adb_ixian_forge.models.gpt-6-1-sol in
-# the Coding Agent Configuration (periods aren't allowed in the id). Smart
-# Routing ignores fallbacks, so it has exactly one destination and none.
-resource "databricks_ai_gateway_model_service" "model" {
+# The model services Smart Routing picks: adb_ixian_forge.models.<id> in the
+# Coding Agent Configuration. Smart Routing ignores fallbacks, so each has
+# exactly one destination and none.
+resource "databricks_ai_gateway_model_service" "models" {
+  for_each = local.deployments
+
   parent           = "schemas/${var.schema}"
-  model_service_id = "gpt-6-1-sol"
-  comment          = "OpenAI gpt-6.1-sol in Microsoft Foundry, a Smart Routing candidate for Claude Code."
+  model_service_id = each.value
+  comment          = "OpenAI ${each.key} in Microsoft Foundry, a Smart Routing candidate for Claude Code."
 
   config = {
     routing = {
@@ -81,7 +89,7 @@ resource "databricks_ai_gateway_model_service" "model" {
         external_model_config = {
           model_provider_service = databricks_ai_gateway_model_provider_service.foundry.name
           target = {
-            model = local.deployment
+            model = each.key
           }
         }
       }]
@@ -90,7 +98,7 @@ resource "databricks_ai_gateway_model_service" "model" {
 }
 
 # Smart Routing fails at launch without EXECUTE on every candidate, and
-# agents:publish checks it. The Operator owns both services as their creator;
+# agents:publish checks it. The Operator owns the services as their creator;
 # the explicit grants keep EXECUTE if ownership moves. Unlike system.ai, no
 # account users grant opens them to everyone (ADR-0007).
 resource "databricks_grant" "model_provider_service_execute" {
@@ -100,7 +108,9 @@ resource "databricks_grant" "model_provider_service_execute" {
 }
 
 resource "databricks_grant" "model_service_execute" {
-  model_service = databricks_ai_gateway_model_service.model.name
+  for_each = databricks_ai_gateway_model_service.models
+
+  model_service = each.value.name
   principal     = var.operator
   privileges    = ["EXECUTE"]
 }
