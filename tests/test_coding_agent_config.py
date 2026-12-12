@@ -1,4 +1,4 @@
-"""The committed coding agent configuration matches issue #8.
+"""The committed coding agent configuration matches issues #8 and #16.
 
 agents/coding-agent-config.json is what `mise run agents:publish` sends to the
 workspace and what ug applies on every Local Host. The server checks its shape
@@ -13,6 +13,10 @@ REPO = Path(__file__).resolve().parent.parent
 CONFIG = REPO / "agents" / "coding-agent-config.json"
 
 CLAUDE_CODE = "CODING_AGENT_CLAUDE_CODE"
+
+# The Claude models in system.ai, and the model services for external models
+# that the workspace root creates (ADR-0007).
+REVIEWED_SOURCE_PREFIXES = ("system.ai.claude-", "adb_ixian_forge.models.")
 
 # Keys ug writes into Claude Code's managed settings itself. A value the config
 # sets for them is skipped without an error, so it must not be there at all.
@@ -51,16 +55,33 @@ class CodingAgentConfig(unittest.TestCase):
         self.assertEqual(agent["smart_routing"], {"enabled": True})
         self.assertEqual(agent["tracing"], {"enabled": True})
 
-    def test_the_smart_routing_candidates_are_exact_system_ai_claude_models(self):
-        # Every candidate needs EXECUTE (the publish task checks it), and Claude
-        # Code needs the Anthropic Messages API. A wildcard would let new
-        # models into routing unreviewed.
+    def test_the_smart_routing_candidates_are_exact_names_of_reviewed_models(self):
+        # Every candidate needs EXECUTE (the publish task checks it). The
+        # candidates are the system.ai Claude models and the model services in
+        # adb_ixian_forge.models, which the workspace root puts in front of
+        # external providers (ADR-0007). Each is one exact three-part model
+        # service name: a wildcard, or a four-part name that reaches past a
+        # model service into a whole provider, would let new models into
+        # routing unreviewed.
         sources = claude_code(load())["models"]["sources"]
         self.assertTrue(sources)
         for source in sources:
             with self.subTest(source=source):
-                self.assertTrue(source.startswith("system.ai.claude-"))
+                self.assertTrue(source.startswith(REVIEWED_SOURCE_PREFIXES))
                 self.assertNotIn("*", source)
+                self.assertEqual(len(source.split(".")), 3)
+
+    def test_the_foundry_model_is_a_smart_routing_candidate(self):
+        # issue #16: gpt-6.1-sol in Microsoft Foundry, behind a model service
+        # with exactly one destination (infra/workspace/modules/foundry).
+        self.assertIn("adb_ixian_forge.models.gpt-6-1-sol", claude_code(load())["models"]["sources"])
+
+    def test_the_default_models_are_claude(self):
+        # Smart Routing picks a model per subagent task only. The first prompt
+        # and every default stay on Claude models.
+        for key, model in claude_code(load())["default_models"].items():
+            with self.subTest(key=key):
+                self.assertTrue(model.startswith("system.ai.claude-"))
 
     def test_claude_code_has_exactly_one_model_source(self):
         self.assertEqual(list(claude_code(load())["models"]), ["sources"])

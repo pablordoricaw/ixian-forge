@@ -13,10 +13,10 @@ run "the_agent_schemas_live_in_the_workspace_catalog" {
 
   assert {
     condition = alltrue([
-      for schema in [databricks_schema.observability, databricks_schema.mcps, databricks_schema.skills] :
+      for schema in [databricks_schema.observability, databricks_schema.mcps, databricks_schema.skills, databricks_schema.models] :
       schema.catalog_name == "adb_ixian_forge"
     ])
-    error_message = "The observability, mcps and skills schemas must live in adb_ixian_forge, the catalog created with the workspace."
+    error_message = "The observability, mcps, skills and models schemas must live in adb_ixian_forge, the catalog created with the workspace."
   }
 }
 
@@ -53,6 +53,20 @@ run "mcp_services_and_skills_have_their_schemas" {
   }
 }
 
+run "external_models_have_their_schema" {
+  command = plan
+
+  module {
+    source = "./modules/schemas"
+  }
+
+  # Model provider services and the model services on top of them (ADR-0007).
+  assert {
+    condition     = databricks_schema.models.name == "models"
+    error_message = "Model provider services and model services go in adb_ixian_forge.models."
+  }
+}
+
 # Destroying a schema with force_destroy drops everything in it, the trace
 # table included. Terraform must refuse instead.
 run "no_schema_can_be_destroyed_with_its_contents" {
@@ -64,9 +78,9 @@ run "no_schema_can_be_destroyed_with_its_contents" {
 
   assert {
     condition = alltrue([
-      for schema in [databricks_schema.observability, databricks_schema.mcps, databricks_schema.skills] :
+      for schema in [databricks_schema.observability, databricks_schema.mcps, databricks_schema.skills, databricks_schema.models] :
       schema.force_destroy != true
     ])
-    error_message = "No schema may set force_destroy: it would drop the trace table, MCP services or skills with it."
+    error_message = "No schema may set force_destroy: it would drop the trace table, MCP services, skills or model services with it."
   }
 }

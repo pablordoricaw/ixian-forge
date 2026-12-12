@@ -13,13 +13,13 @@ Agent-facing configuration: what the [Coding Agent Configuration](../GLOSSARY.md
 
 Claude Code is the only agent and the default. It has:
 
-- **Smart Routing** over `system.ai.claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`. Smart Routing routes subagent tasks only, never the first prompt. Each candidate is named exactly, so a new model only joins after review. OpenAI, Gemini and other non-Anthropic models come from external providers once the spike in #15 shows Smart Routing can use them (ADR-0007).
+- **Smart Routing** over `system.ai.claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`, and `adb_ixian_forge.models.gpt-6-1-sol`, OpenAI's `gpt-6.1-sol` in Microsoft Foundry ([infra/README.md](../infra/README.md#microsoft-foundry)). Smart Routing routes subagent tasks only, never the first prompt, so every default model stays a Claude model. Each candidate is named exactly, as a three-part model service name, so a new model only joins after review. Non-Anthropic models come from external providers, each behind a model service in `adb_ixian_forge.models` (ADR-0007).
 - **Unified Tracing** on. Traces land in `adb_ixian_forge.observability.unity_gateway_otel_spans` once tracing is set up ([infra/README.md](../infra/README.md#unified-tracing)).
 - **MCP servers** from `system.ai.*`. That picks up every MCP service Databricks adds to `system.ai` later. `adb_ixian_forge.mcps.*` joins once it holds a service, because publishing refuses a schema with none.
 - **No skills** yet. The Databricks agent skills come from the `databricks` plugin until #13 publishes them to `adb_ixian_forge.skills`.
 - **Claude Code settings** shared by both Local Hosts, in `agent_native_config.claude_code.managed_settings`: the plugins, their marketplace and the status line. `ug` writes them into Claude Code's managed settings. Keys `ug` controls (`apiKeyHelper`, `ANTHROPIC_*` and others, listed in the [Claude Code settings guide](https://docs.databricks.com/aws/en/ai-gateway/coding-agent-claude-code-settings)) must stay out: `ug` would skip them without an error, and `tests/test_coding_agent_config.py` checks for them.
 
-The Operator has `EXECUTE` on every `system.ai` model: `account users` holds it on the `system.ai` schema. Smart Routing fails at launch without it, so `agents:publish` checks each candidate before publishing.
+The Operator has `EXECUTE` on every `system.ai` model: `account users` holds it on the `system.ai` schema. The workspace root grants it on the Foundry model service. Smart Routing fails at launch without it, so `agents:publish` checks each candidate before publishing. Publish only after the workspace root has created the model service.
 
 ### Publishing
 

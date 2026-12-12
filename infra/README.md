@@ -3,9 +3,9 @@
 | Root | State key | What it holds |
 | --- | --- | --- |
 | [bootstrap](bootstrap/) | `bootstrap.tfstate` | `rg-ixian-forge-tfstate` and the `stixianforgetfstate` state account |
-| [platform](platform/) | `platform.tfstate` | `rg-ixian-forge-eastus2` and the serverless-only `adb-ixian-forge` workspace |
+| [platform](platform/) | `platform.tfstate` | `rg-ixian-forge-eastus2`, the serverless-only `adb-ixian-forge` workspace, and the Microsoft Foundry resource with its model deployment and access connector |
 | [account](account/) | `account.tfstate` | The `np-full-access` network policy, account previews, the `sp-cloud-agents` service principal, the Unity Gateway budget and the `metastore-admins` group that owns the metastore |
-| [workspace](workspace/) | `workspace.tfstate` | Workspace settings (personal access tokens off, legacy access disabled), workspace previews and the agent schemas |
+| [workspace](workspace/) | `workspace.tfstate` | Workspace settings (personal access tokens off, legacy access disabled), workspace previews, the agent schemas, and the Foundry model provider service and model service |
 
 State lives in the `tfstate` container of `stixianforgetfstate`, in its own resource group, so tearing the platform down can never delete state. Each root's committed `backend "azurerm"` block names the full backend (ADR-0003). The account accepts no shared keys and no anonymous access: Terraform reaches it as the Operator through Entra ID (`use_azuread_auth = true`) with the Storage Blob Data Contributor role. No access key or SAS token ever goes in a backend block or any committed file.
 
@@ -19,7 +19,7 @@ A fresh setup comes up in this order. Each step needs the one before it.
 2. [Platform root](#the-platform-root): the workspace, which also creates the Databricks account.
 3. [Databricks account admin](#databricks-account-admin): manual, done once, after the Operator has signed in to the workspace. The Operator becomes account admin and gets a CLI account profile.
 4. [Account root](#the-account-root): account-level configuration, as the Operator through the account API.
-5. [Workspace root](#the-workspace-root): workspace settings and previews, as the Operator through the workspace API.
+5. [Workspace root](#the-workspace-root): workspace settings, previews and the Foundry model services, as the Operator through the workspace API.
 6. [Unified Tracing](#unified-tracing): manual, done once, after the workspace root has created the `observability` schema.
 7. The Coding Agent Configuration and the Local Hosts: [agents/README.md](../agents/README.md).
 
@@ -55,6 +55,8 @@ mise run platform:plan      # inits against the remote backend; review the plan
 mise run platform:apply
 terraform -chdir=infra/platform output workspace_url
 ```
+
+The platform root also creates the Microsoft Foundry side of the first external model provider (ADR-0007), described in [Microsoft Foundry](#microsoft-foundry).
 
 The first workspace in the tenant also creates the Databricks account. Open `workspace_url` and sign in with Entra ID. Unity Catalog assigns the `eastus2` metastore to the workspace automatically: check it with `databricks metastores summary`, which should show `region` `eastus2`. (`metastores current` shows only the assignment: the metastore id and the default catalog.)
 
@@ -148,7 +150,7 @@ To lift a block before the month ends, raise the $1000 threshold in [modules/bud
 
 ## The workspace root
 
-The workspace root configures `adb-ixian-forge` as the Operator, who is workspace admin. It needs the workspace profile in `~/.databrickscfg` on the Local Host it runs from. The provider takes the workspace URL from that profile, so it isn't committed. The profile signs in with Databricks OAuth through Entra ID, never with a personal access token. Create it once while logged in to the workspace in the browser:
+The workspace root configures `adb-ixian-forge` as the Operator, who is workspace admin. It finds the Foundry access connector by name in Azure, so it fails if the platform root hasn't run, and it runs as the identity and subscription `az login` selected, like the Azure roots. It also needs the workspace profile in `~/.databrickscfg` on the Local Host it runs from. The provider takes the workspace URL from that profile, so it isn't committed. The profile signs in with Databricks OAuth through Entra ID, never with a personal access token. Create it once while logged in to the workspace in the browser:
 
 ```sh
 databricks auth login --host "$(terraform -chdir=infra/platform output -raw workspace_url)" --profile adb-ixian-forge
@@ -160,7 +162,8 @@ Its code is grouped into child modules, all in one state:
 | --- | --- |
 | [settings](workspace/modules/settings/) | Personal access tokens are off (`enableTokensConfig`), so the only ways in are Entra OAuth (the Operator, `ug`, `omni`) and OAuth for service principals. Legacy access is disabled (`disable_legacy_access`): no direct Hive metastore access, no fallback mode on external locations and no Databricks Runtime before 13.3 LTS. |
 | [previews](workspace/modules/previews/) | Workspace previews through the settings v2 API: Omnigent (`omnigents`) and Unity Gateway Managed Configuration (`unity_gateway_managed_config`, needed to publish the Coding Agent Configuration) are on. |
-| [schemas](workspace/modules/schemas/) | Schemas in `adb_ixian_forge`: `observability` for Unified Tracing, and `mcps` and `skills` for the Coding Agents' own MCP services and skills (both empty for now). |
+| [schemas](workspace/modules/schemas/) | Schemas in `adb_ixian_forge`: `observability` for Unified Tracing, `mcps` and `skills` for the Coding Agents' own MCP services and skills (both empty for now), and `models` for the Unity Gateway services in front of external model providers. |
+| [foundry](workspace/modules/foundry/) | The Unity Gateway side of Microsoft Foundry: the `ac-ixian-forge-foundry` service credential, the `foundry` model provider service, the `gpt-6-1-sol` model service, and `EXECUTE` on both for the Operator. See [Microsoft Foundry](#microsoft-foundry). |
 
 ```sh
 az login
@@ -199,6 +202,51 @@ databricks tables get adb_ixian_forge.observability.unity_gateway_otel_spans -p 
 ```
 
 Only the table's owner can query it until `SELECT` is granted. Databricks doesn't manage the table's lifecycle, and the schema has no `force_destroy`, so Terraform refuses to destroy it while the table is there.
+
+### Microsoft Foundry
+
+Microsoft Foundry is the first external model provider (ADR-0007): OpenAI `gpt-6.1-sol` (version `2026-09-29`) as a Smart Routing candidate for Claude Code. It spans two roots, and nothing in it is an API key:
+
+| Root | What it holds |
+| --- | --- |
+| platform | `aif-ixian-forge`, a Foundry (`AIServices`) resource with key auth off, and its `gpt-6.1-sol` deployment (GlobalStandard, 100K tokens a minute, no automatic version upgrades). `ac-ixian-forge-foundry`, a Databricks access connector whose system-assigned managed identity holds Cognitive Services OpenAI User on the Foundry resource. |
+| workspace | The Unity Catalog service credential `ac-ixian-forge-foundry` (that managed identity). The model provider service `adb_ixian_forge.models.foundry`, which authenticates with the service credential and exposes only `gpt-6.1-sol`. The model service `adb_ixian_forge.models.gpt-6-1-sol`, with exactly one destination and no fallback, because Smart Routing ignores fallbacks. The Operator holds `EXECUTE` on both. |
+
+The Foundry resource goes through `azapi`, like the workspace: `azurerm_cognitive_account` reads both access keys into state even with key auth off. With `disableLocalAuth` the keys can't call the model, and `azapi` stores nothing from the response, so no key is in state. A model provider service can't switch between credential and key auth after it is created.
+
+Apply the platform root, then the workspace root, then publish the Coding Agent Configuration: `agents:publish` refuses a candidate the Operator lacks `EXECUTE` on.
+
+```sh
+mise run platform:plan && mise run platform:apply
+mise run workspace:plan && mise run workspace:apply
+mise run agents:publish
+```
+
+Foundry tokens are billed by Azure, not Databricks, and ADR-0007 notes the `unity-gateway-monthly` budget doesn't cap them. There is no Azure budget on the Foundry resource: the Operator sets up spend limits in Unity Gateway instead.
+
+#### The live test
+
+The docs leave three things open (issue #15). Check them in this order after the applies, and record the results in issue #16:
+
+1. **Does Unity Gateway serve the model over the Anthropic Messages API?** Claude Code speaks only that API. The model service lists what it serves:
+
+   ```sh
+   databricks ai-gateway get-model-service model-services/adb_ixian_forge.models.gpt-6-1-sol -p adb-ixian-forge -o json | jq .supported_api_types
+   ```
+
+   It must include `anthropic/v1/messages`. If it doesn't, Smart Routing can't use the model for Claude Code and ADR-0007 is revisited before anything else.
+2. **The `base_url` format.** The docs don't give it for Foundry. The module uses the resource's OpenAI v1 endpoint, `https://aif-ixian-forge.openai.azure.com/openai/v1`. If a query fails with a 404 from Foundry, try `https://aif-ixian-forge.services.ai.azure.com` or the same URL without `/openai/v1`. Changing it is an update, not a replacement.
+3. **Routing and traces.** Launch `ug claude` (Claude Code 2.1.290 or later) and give it work that spawns subagents. Find a subagent request that went to the model, and its trace:
+
+   ```sql
+   SELECT * FROM system.ai_gateway.usage
+   WHERE service_type = 'MODEL_PROVIDER_SERVICE' ORDER BY event_time DESC LIMIT 20;
+   -- then the same task in adb_ixian_forge.observability.unity_gateway_otel_spans
+   ```
+
+   Smart Routing routes subagent tasks only, never the first prompt, and it may still pick a Claude model for every task. A test needs several subagent tasks.
+
+If all three hold, move ADR-0007 to `accepted`. If the first fails, revisit ADR-0007 and open a ticket to evaluate Databricks on AWS.
 
 ### The Databricks Sandbox preview
 

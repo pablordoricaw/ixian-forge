@@ -27,3 +27,12 @@ resource "databricks_schema" "skills" {
   name         = "skills"
   comment      = "Unity Catalog skills for the Coding Agents."
 }
+
+# Unity Gateway model provider services for external model providers, and the
+# model services on top of them that Smart Routing can pick (ADR-0007). The
+# foundry module creates them.
+resource "databricks_schema" "models" {
+  catalog_name = "adb_ixian_forge"
+  name         = "models"
+  comment      = "Unity Gateway model provider services and model services for external models."
+}

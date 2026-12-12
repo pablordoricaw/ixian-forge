@@ -9,6 +9,21 @@ provider "databricks" {
   profile = "adb-ixian-forge"
 }
 
+# Only to find the Foundry access connector the platform root created. The
+# subscription comes from ARM_SUBSCRIPTION_ID (the mise tasks set it from
+# `az account show`), so no subscription id is committed.
+provider "azurerm" {
+  features {}
+}
+
+data "azurerm_databricks_access_connector" "foundry" {
+  name                = "ac-ixian-forge-foundry"
+  resource_group_name = "rg-ixian-forge-eastus2"
+}
+
+# The Operator, who applies this root.
+data "databricks_current_user" "operator" {}
+
 module "settings" {
   source = "./modules/settings"
 }
@@ -19,4 +34,12 @@ module "previews" {
 
 module "schemas" {
   source = "./modules/schemas"
+}
+
+module "foundry" {
+  source = "./modules/foundry"
+
+  access_connector_id = data.azurerm_databricks_access_connector.foundry.id
+  schema              = module.schemas.models
+  operator            = data.databricks_current_user.operator.user_name
 }

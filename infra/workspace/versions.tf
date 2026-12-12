@@ -6,5 +6,9 @@ terraform {
       source  = "databricks/databricks"
       version = "~> 1.146"
     }
+    azurerm = {
+      source  = "hashicorp/azurerm"
+      version = "~> 4.0"
+    }
   }
 }
