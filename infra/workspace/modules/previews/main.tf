@@ -15,3 +15,14 @@ resource "databricks_workspace_setting_v2" "omnigent" {
     value = true
   }
 }
+
+# Unity Gateway Managed Configuration ("Unity Gateway Managed Configuration" in
+# settings metadata, Beta): lets a workspace admin publish the coding agent
+# configuration that ug applies on each Local Host (agents/README.md).
+resource "databricks_workspace_setting_v2" "unity_gateway_managed_config" {
+  name = "unity_gateway_managed_config"
+
+  boolean_val = {
+    value = true
+  }
+}

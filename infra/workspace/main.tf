@@ -16,3 +16,7 @@ module "settings" {
 module "previews" {
   source = "./modules/previews"
 }
+
+module "schemas" {
+  source = "./modules/schemas"
+}

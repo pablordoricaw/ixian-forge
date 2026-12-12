@@ -15,6 +15,10 @@ mise install
 
 The Terraform roots live in [infra/](infra/), with remote state in a locked-down Azure storage account. [infra/README.md](infra/README.md) is the bring-up runbook: the bootstrap run and state migration, the workspace, and the manual step that makes the Operator a Databricks account admin.
 
+## Agents
+
+[agents/](agents/) holds the Coding Agent Configuration that `ug` applies on every Local Host (Claude Code with Smart Routing and Unified Tracing through the Unity Gateway), the task that publishes it, and the few laptop files `ug` doesn't manage. [agents/README.md](agents/README.md) sets up a Local Host.
+
 ## Databricks Terraform SRA
 
 This repo started from the [Databricks Terraform Security Reference Architecture](https://github.com/databricks/terraform-databricks-sra). The SRA is no longer in the working tree. The `sra-reference` tag keeps it available as a reference:

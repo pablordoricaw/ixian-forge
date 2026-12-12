@@ -49,3 +49,15 @@ A Coding Agent session running on a Local Host.
 **Unity Gateway**:
 The single governed entry point through which every Coding Agent's model traffic flows.
 _Avoid_: AI Gateway, Unity AI Gateway, model proxy
+
+**Coding Agent Configuration**:
+The workspace's one published description of which Coding Agents run, which models and MCP servers they use, and their Smart Routing and tracing settings. `ug` applies it on each Local Host.
+_Avoid_: Agent config, managed config, ug config
+
+**Smart Routing**:
+Unity Gateway choosing, per subagent task, which of a Coding Agent's candidate models answers.
+_Avoid_: Smart Router (the docs use both), model routing
+
+**Unified Tracing**:
+Unity Gateway writing every Coding Agent's traces to one Unity Catalog table, `unity_gateway_otel_spans`.
+_Avoid_: Telemetry, trace table (unqualified)

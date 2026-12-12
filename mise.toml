@@ -83,7 +83,7 @@ rm -f account.tfplan
 """
 
 [tasks."workspace:plan"]
-description = "Plan the workspace root (PATs off, legacy access disabled, workspace previews) as the Operator"
+description = "Plan the workspace root (PATs off, legacy access disabled, workspace previews, agent schemas) as the Operator"
 dir = "infra/workspace"
 run = """
 {{vars.export_arm_subscription}}
@@ -100,8 +100,16 @@ terraform apply workspace.tfplan
 rm -f workspace.tfplan
 """
 
+[tasks."agents:publish"]
+description = "Publish agents/coding-agent-config.json to the workspace as the Operator (creates it once, then updates it)"
+run = "python agents/publish_coding_agent_config.py"
+
+[tasks."laptop:link"]
+description = "Symlink agents/laptop (common plus this OS) into the home directory; existing files are backed up"
+run = "python agents/link_laptop_config.py"
+
 [tasks.test]
-description = "Bootstrap, platform, account and workspace plan tests (mock providers) and the backend-block checks"
+description = "Bootstrap, platform, account and workspace plan tests (mock providers), the backend-block checks and the agents tests"
 run = """
 terraform -chdir=infra/bootstrap init -backend=false -input=false > /dev/null
 terraform -chdir=infra/bootstrap test

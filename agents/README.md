@@ -1,0 +1,67 @@
+# Agents
+
+Agent-facing configuration: what the [Coding Agent Configuration](../GLOSSARY.md) tells `ug` to set up on every Local Host, and the few laptop files `ug` doesn't manage.
+
+| Path | What it is |
+| --- | --- |
+| [coding-agent-config.json](coding-agent-config.json) | The Coding Agent Configuration published to `adb-ixian-forge` |
+| [publish_coding_agent_config.py](publish_coding_agent_config.py) | `mise run agents:publish`: creates the configuration once, then updates it |
+| [laptop/](laptop/) | Laptop files `ug` doesn't manage: `common/` for both Local Hosts, `linux/` and `macos/` per OS |
+| [link_laptop_config.py](link_laptop_config.py) | `mise run laptop:link`: symlinks `laptop/` into the home directory |
+
+## The Coding Agent Configuration
+
+Claude Code is the only agent and the default. It has:
+
+- **Smart Routing** over `system.ai.claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`. Smart Routing routes subagent tasks only, never the first prompt. Each candidate is named exactly, so a new model only joins after review. OpenAI, Gemini and other models need ADI Services (#14).
+- **Unified Tracing** on. Traces land in `adb_ixian_forge.observability.unity_gateway_otel_spans` once tracing is set up ([infra/README.md](../infra/README.md#unified-tracing)).
+- **MCP servers** from `system.ai.*`. That picks up every MCP service Databricks adds to `system.ai` later. `adb_ixian_forge.mcps.*` joins once it holds a service, because publishing refuses a schema with none.
+- **No skills** yet. The Databricks agent skills come from the `databricks` plugin until #13 publishes them to `adb_ixian_forge.skills`.
+- **Claude Code settings** shared by both Local Hosts, in `agent_native_config.claude_code.managed_settings`: the plugins, their marketplace and the status line. `ug` writes them into Claude Code's managed settings. Keys `ug` controls (`apiKeyHelper`, `ANTHROPIC_*` and others, listed in the [Claude Code settings guide](https://docs.databricks.com/aws/en/ai-gateway/coding-agent-claude-code-settings)) must stay out: `ug` would skip them without an error, and `tests/test_coding_agent_config.py` checks for them.
+
+The Operator has `EXECUTE` on every `system.ai` model: `account users` holds it on the `system.ai` schema. Smart Routing fails at launch without it, so `agents:publish` checks each candidate before publishing.
+
+### Publishing
+
+Neither Terraform nor the Databricks SDK covers the coding-agent-configs API, so the configuration is published through `databricks api`, as the Operator (workspace admin). It needs the Unity Gateway Managed Configuration preview, which the workspace root turns on.
+
+```sh
+mise run agents:publish
+```
+
+The workspace holds one configuration. The first run creates it (`POST /api/ai-gateway/v2/coding-agent-configs`). Later runs update it in place (`PATCH` with an `update_mask` naming every top-level field, so a field removed from the file is cleared). Developers pick up a change the next time `ug` launches an agent, or right away with `ug configure`. Check what the workspace holds with:
+
+```sh
+databricks api get /api/ai-gateway/v2/coding-agent-configs -p adb-ixian-forge
+```
+
+Edit the file, not the configuration in the Unity Gateway UI: the next publish overwrites UI changes.
+
+## A Local Host
+
+On each laptop, once the configuration is published:
+
+```sh
+uv tool install git+https://github.com/databricks/unity-gateway   # Python 3.12+, which mise pins
+ug configure --workspace "$(terraform -chdir=infra/platform output -raw workspace_url)"
+mise run laptop:link
+ug claude
+```
+
+`ug configure` signs in with OAuth through the browser and sets Claude Code up from the published configuration. Per user, it writes `~/.claude/ucode-settings.json`, the MCP servers in `~/.claude.json` and its own state in `~/.ucode`. It also tries to update Claude Code's machine-wide managed settings (`/etc/claude-code/managed-settings.json` on Linux, `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS), which needs an administrator password. Don't put any of these files in the repo. `ug upgrade` updates `ug`. `ug status` and `ug doctor` show and check the setup.
+
+Claude Code must be 2.1.290 or later for Smart Routing.
+
+### Laptop files
+
+`mise run laptop:link` links `laptop/common` and the part for this OS into the home directory, adding a dot to the first path segment: `laptop/linux/claude/settings.json` becomes `~/.claude/settings.json`. A file already at a target is renamed to `<name>.pre-ixian-forge` first (`.pre-ixian-forge.1` and so on if that is taken), so nothing is overwritten. That includes a file a tool saved in place of an earlier link: rerunning the task puts the link back. Running it again otherwise changes nothing.
+
+Run it from the checkout that stays put (not a worktree you will delete), because the links point into it.
+
+| File | Why it isn't in the Coding Agent Configuration |
+| --- | --- |
+| `common/claude/statusline.sh` | A script. The configuration's `statusLine` runs `~/.claude/statusline.sh` when it exists, so a host without `laptop:link` just has no status line. It needs `jq` |
+| `linux/claude/settings.json` | The herdr `SessionStart` hook (Omarchy only; it runs only if herdr installed its script) and the theme |
+| `macos/claude/settings.json` | The theme |
+
+Claude Code and `ug` write to `~/.claude/settings.json` too: `/theme`, `/model`, and Smart Routing, which sets `model` for a session and restores it afterwards. Through the link those writes land in the repo, so check `git status` after changing a setting, and commit or revert it.
