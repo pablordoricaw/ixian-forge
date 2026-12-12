@@ -17,7 +17,7 @@ The Terraform roots live in [infra/](infra/), with remote state in a locked-down
 
 ## Agents
 
-[agents/](agents/) holds the Coding Agent Configuration that `ug` applies on every Local Host (Claude Code with Smart Routing and Unified Tracing through the Unity Gateway), the task that publishes it, and the few laptop files `ug` doesn't manage. [agents/README.md](agents/README.md) sets up a Local Host.
+[agents/](agents/) holds the Coding Agent Configuration that `ug` applies on every Local Host (Claude Code and Codex, each with Smart Routing and Unified Tracing through the Unity Gateway), the task that publishes it, and the few laptop files `ug` doesn't manage. [agents/README.md](agents/README.md) sets up a Local Host.
 
 ## Databricks Terraform SRA
 

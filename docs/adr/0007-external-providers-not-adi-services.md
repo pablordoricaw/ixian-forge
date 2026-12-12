@@ -9,7 +9,9 @@ On Azure Databricks, the non-Anthropic `system.ai` models (OpenAI, Gemini, Grok 
 - **Microsoft Foundry** for OpenAI and Grok models, in the same Entra tenant and Azure subscription as the workspace.
 - **Gemini Enterprise** (Vertex AI in a Google Cloud project) for the Gemini models.
 
-This stays `proposed` until a spike (#15) shows Claude Code's Smart Routing really routes subagent tasks to a model behind a model provider service. The release notes added that as a Beta on 2026-11-18, but an older limitation on the spending page restricts Smart Routing candidates to `system.ai`.
+The external models serve **Codex**, not Claude Code. Each Coding Agent speaks one model API: Claude Code the Anthropic Messages API, Codex the OpenAI Responses API. Unity Gateway won't translate a Messages request to an OpenAI model behind a model provider service: a model service in front of a Foundry deployment lists only OpenAI, MLflow and Codex API types, and a Messages request to it is refused (checked in #16). So Claude Code keeps the `system.ai` Claude models as its Smart Routing candidates, and the external models are Codex's.
+
+This stays `proposed` until a spike (#16) shows Codex's Smart Routing really routes subagent tasks to a model behind a model provider service. The release notes added that as a Beta on 2026-11-18, but an older limitation on the spending page restricts Smart Routing candidates to `system.ai`.
 
 ## Considered Options
 
@@ -25,4 +27,5 @@ This stays `proposed` until a spike (#15) shows Claude Code's Smart Routing real
 - The provider services live in `adb_ixian_forge`, not `system.ai`, so only principals granted `EXECUTE` on them can use them. Unlike `system.ai`, no `account users` grant opens them to everyone.
 - Foundry can authenticate with an Azure Unity Catalog service credential, so it needs no stored key. Gemini Enterprise needs a Google service account key or API key stored in the provider service. It never goes in a committed file or in Terraform state.
 - Gemini 4 Hydrogen needs a global endpoint, and the Gemini Enterprise provider service asks for a region. The spike finds out whether it accepts `global`.
-- Each new candidate model still joins Smart Routing only by being named exactly in the Coding Agent Configuration.
+- Each new candidate model still joins Smart Routing only by being named exactly in the Coding Agent Configuration, and only for an agent whose API the model serves. A model service's `supported_api_types` says which: `anthropic/v1/messages` for Claude Code, `codex/v1/responses` for Codex.
+- The Coding Agent Configuration enables two agents, Claude Code (the default) and Codex, each with its own candidates.

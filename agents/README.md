@@ -11,15 +11,20 @@ Agent-facing configuration: what the [Coding Agent Configuration](../GLOSSARY.md
 
 ## The Coding Agent Configuration
 
-Claude Code is the only agent and the default. It has:
+Two agents are enabled, each with the models whose API it speaks (ADR-0007). Claude Code is the default.
 
-- **Smart Routing** over `system.ai.claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`, and `adb_ixian_forge.models.gpt-6-1-sol`, `gpt-6-astra` and `gpt-6-luna`, OpenAI's `gpt-6.1-sol`, `gpt-6-astra` and `gpt-6-luna` in Microsoft Foundry ([infra/README.md](../infra/README.md#microsoft-foundry)). Smart Routing routes subagent tasks only, never the first prompt, so every default model stays a Claude model. Each candidate is named exactly, as a three-part model service name, so a new model only joins after review. Non-Anthropic models come from external providers, each behind a model service in `adb_ixian_forge.models` (ADR-0007).
+Both have:
+
+- **Smart Routing**, over exact three-part model service names, so a new model only joins after review. Smart Routing routes subagent tasks only, never the first prompt.
 - **Unified Tracing** on. Traces land in `adb_ixian_forge.observability.unity_gateway_otel_spans` once tracing is set up ([infra/README.md](../infra/README.md#unified-tracing)).
 - **MCP servers** from `system.ai.*`. That picks up every MCP service Databricks adds to `system.ai` later. `adb_ixian_forge.mcps.*` joins once it holds a service, because publishing refuses a schema with none.
 - **No skills** yet. The Databricks agent skills come from the `databricks` plugin until #13 publishes them to `adb_ixian_forge.skills`.
-- **Claude Code settings** shared by both Local Hosts, in `agent_native_config.claude_code.managed_settings`: the plugins, their marketplace and the status line. `ug` writes them into Claude Code's managed settings. Keys `ug` controls (`apiKeyHelper`, `ANTHROPIC_*` and others, listed in the [Claude Code settings guide](https://docs.databricks.com/aws/en/ai-gateway/coding-agent-claude-code-settings)) must stay out: `ug` would skip them without an error, and `tests/test_coding_agent_config.py` checks for them.
 
-The Operator has `EXECUTE` on every `system.ai` model: `account users` holds it on the `system.ai` schema. The workspace root grants it on the Foundry model service. Smart Routing fails at launch without it, so `agents:publish` checks each candidate before publishing. Publish only after the workspace root has created the model service.
+**Claude Code** speaks the Anthropic Messages API, so its candidates are `system.ai.claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`, with Sonnet as the default. Unity Gateway won't translate Messages requests to the OpenAI models in Foundry (#16). Its settings, shared by both Local Hosts, are in `agent_native_config.claude_code.managed_settings`: the plugins, their marketplace and the status line. `ug` writes them into Claude Code's managed settings. Keys `ug` controls (`apiKeyHelper`, `ANTHROPIC_*` and others, listed in the [Claude Code settings guide](https://docs.databricks.com/aws/en/ai-gateway/coding-agent-claude-code-settings)) must stay out: `ug` would skip them without an error, and `tests/test_coding_agent_config.py` checks for them.
+
+**Codex** speaks the OpenAI Responses API, so its candidates are the OpenAI models in Microsoft Foundry ([infra/README.md](../infra/README.md#microsoft-foundry)): `adb_ixian_forge.models.gpt-6-1-sol` (the default), `gpt-6-astra` and `gpt-6-luna`. Its settings are in `agent_native_config.codex`: `requirements` (locked computer use and browser history access off) and `config` (fast mode on, at most 4 concurrent agent threads a session). Keys `ug` owns in either section (`model`, `model_provider`, `model_providers`, `features.hooks` and others, in `ucode/ownership/codex.toml` in unity-gateway) must stay out, and the tests check for them.
+
+The Operator has `EXECUTE` on every `system.ai` model: `account users` holds it on the `system.ai` schema. The workspace root grants it on the Foundry model services, with `USE CATALOG` and `USE SCHEMA` on their parents. Smart Routing fails at launch without it, so `agents:publish` checks each candidate before publishing. Publish only after the workspace root has created the model services.
 
 ### Publishing
 
@@ -45,12 +50,12 @@ On each laptop, once the configuration is published:
 uv tool install git+https://github.com/databricks/unity-gateway   # Python 3.12+, which mise pins
 ug configure --workspace "$(terraform -chdir=infra/platform output -raw workspace_url)"
 mise run laptop:link
-ug claude
+ug claude      # or: ug codex
 ```
 
-`ug configure` signs in with OAuth through the browser and sets Claude Code up from the published configuration. Per user, it writes `~/.claude/ucode-settings.json`, the MCP servers in `~/.claude.json` and its own state in `~/.ucode`. It also tries to update Claude Code's machine-wide managed settings (`/etc/claude-code/managed-settings.json` on Linux, `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS), which needs an administrator password. Don't put any of these files in the repo. `ug upgrade` updates `ug`. `ug status` and `ug doctor` show and check the setup.
+`ug configure` signs in with OAuth through the browser and sets Claude Code and Codex up from the published configuration. Per user, it writes `~/.claude/ucode-settings.json`, the MCP servers in `~/.claude.json` and its own state in `~/.ucode`. It also tries to update Claude Code's machine-wide managed settings (`/etc/claude-code/managed-settings.json` on Linux, `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS), which needs an administrator password. Don't put any of these files in the repo. `ug upgrade` updates `ug`. `ug status` and `ug doctor` show and check the setup.
 
-Claude Code must be 2.1.290 or later for Smart Routing.
+Smart Routing needs Claude Code 2.1.290 or later, and Codex CLI 0.171.0 or later.
 
 ### Laptop files
 

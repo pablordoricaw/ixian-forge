@@ -13,10 +13,7 @@ REPO = Path(__file__).resolve().parent.parent
 CONFIG = REPO / "agents" / "coding-agent-config.json"
 
 CLAUDE_CODE = "CODING_AGENT_CLAUDE_CODE"
-
-# The Claude models in system.ai, and the model services for external models
-# that the workspace root creates (ADR-0007).
-REVIEWED_SOURCE_PREFIXES = ("system.ai.claude-", "adb_ixian_forge.models.")
+CODEX = "CODING_AGENT_CODEX"
 
 # Keys ug writes into Claude Code's managed settings itself. A value the config
 # sets for them is skipped without an error, so it must not be there at all.
@@ -35,70 +32,127 @@ UG_RESERVED_SETTINGS = {
     "otelHeadersHelper",
 }
 
+# Keys ug owns in Codex's requirements.toml and config.toml, as dotted paths.
+# With Smart Routing and tracing on, all of them are reserved. From ug's
+# ownership table for Codex (ucode/ownership/codex.toml in unity-gateway).
+UG_RESERVED_CODEX = {
+    "requirements": {
+        "model_provider",
+        "model_providers",
+        "model_catalog_json",
+        "models.new_thread",
+        "config_server",
+        "otel.trace_exporter",
+        "allow_managed_hooks_only",
+        "features.hooks",
+    },
+    "config": {
+        "model_provider",
+        "model_providers.Databricks",
+        "model",
+        "model_catalog_json",
+    },
+}
+
+# Each agent's Smart Routing candidates. Claude Code speaks only the Anthropic
+# Messages API, which Unity Gateway won't translate to an OpenAI model behind a
+# model provider service (#16), so it keeps the system.ai Claude models. Codex
+# speaks the OpenAI Responses API and gets the external models, the model
+# services in adb_ixian_forge.models (ADR-0007).
+CANDIDATE_PREFIX = {
+    CLAUDE_CODE: "system.ai.claude-",
+    CODEX: "adb_ixian_forge.models.",
+}
+
 
 def load():
     return json.loads(CONFIG.read_text())
 
 
+def agent(config, name):
+    return next(a["config"] for a in config["enabled_agents"] if a["agent"] == name)
+
+
 def claude_code(config):
-    return next(a["config"] for a in config["enabled_agents"] if a["agent"] == CLAUDE_CODE)
+    return agent(config, CLAUDE_CODE)
+
+
+def codex(config):
+    return agent(config, CODEX)
+
+
+def dotted_paths(table, prefix=""):
+    for key, value in table.items():
+        path = f"{prefix}{key}"
+        yield path
+        if isinstance(value, dict):
+            yield from dotted_paths(value, f"{path}.")
 
 
 class CodingAgentConfig(unittest.TestCase):
-    def test_claude_code_is_the_only_agent_and_the_default(self):
+    def test_the_agents_are_claude_code_and_codex_and_claude_code_is_the_default(self):
         config = load()
-        self.assertEqual([a["agent"] for a in config["enabled_agents"]], [CLAUDE_CODE])
+        self.assertEqual([a["agent"] for a in config["enabled_agents"]], [CLAUDE_CODE, CODEX])
         self.assertEqual(config["default_agent"], CLAUDE_CODE)
 
-    def test_claude_code_has_smart_routing_and_tracing_on(self):
-        agent = claude_code(load())
-        self.assertEqual(agent["smart_routing"], {"enabled": True})
-        self.assertEqual(agent["tracing"], {"enabled": True})
+    def test_the_file_has_no_duplicate_keys(self):
+        # json.loads keeps the last of two equal keys, so a misplaced agent
+        # entry silently replaces another instead of failing.
+        def no_duplicates(pairs):
+            keys = [key for key, _ in pairs]
+            self.assertEqual(len(keys), len(set(keys)), keys)
+            return dict(pairs)
 
-    def test_the_smart_routing_candidates_are_exact_names_of_reviewed_models(self):
-        # Every candidate needs EXECUTE (the publish task checks it). The
-        # candidates are the system.ai Claude models and the model services in
-        # adb_ixian_forge.models, which the workspace root puts in front of
-        # external providers (ADR-0007). Each is one exact three-part model
-        # service name: a wildcard, or a four-part name that reaches past a
-        # model service into a whole provider, would let new models into
-        # routing unreviewed.
-        sources = claude_code(load())["models"]["sources"]
-        self.assertTrue(sources)
-        for source in sources:
-            with self.subTest(source=source):
-                self.assertTrue(source.startswith(REVIEWED_SOURCE_PREFIXES))
-                self.assertNotIn("*", source)
-                self.assertEqual(len(source.split(".")), 3)
+        json.loads(CONFIG.read_text(), object_pairs_hook=no_duplicates)
 
-    def test_the_foundry_models_are_smart_routing_candidates(self):
+    def test_every_agent_has_smart_routing_and_tracing_on(self):
+        config = load()
+        for name in CANDIDATE_PREFIX:
+            with self.subTest(agent=name):
+                self.assertEqual(agent(config, name)["smart_routing"], {"enabled": True})
+                self.assertEqual(agent(config, name)["tracing"], {"enabled": True})
+
+    def test_every_agent_has_exactly_one_model_source(self):
+        config = load()
+        for name in CANDIDATE_PREFIX:
+            with self.subTest(agent=name):
+                self.assertEqual(list(agent(config, name)["models"]), ["sources"])
+
+    def test_the_smart_routing_candidates_are_exact_names_of_models_the_agent_can_call(self):
+        # Every candidate needs EXECUTE (the publish task checks it). Each is
+        # one exact three-part model service name: a wildcard, or a four-part
+        # name that reaches past a model service into a whole provider, would
+        # let new models into routing unreviewed.
+        config = load()
+        for name, prefix in CANDIDATE_PREFIX.items():
+            sources = agent(config, name)["models"]["sources"]
+            self.assertTrue(sources)
+            for source in sources:
+                with self.subTest(agent=name, source=source):
+                    self.assertTrue(source.startswith(prefix))
+                    self.assertNotIn("*", source)
+                    self.assertEqual(len(source.split(".")), 3)
+
+    def test_the_foundry_models_are_codex_candidates(self):
         # issue #16: gpt-6.1-sol, gpt-6-astra and gpt-6-luna in Microsoft
         # Foundry, each behind a model service with exactly one destination
         # (infra/workspace/modules/foundry).
-        sources = claude_code(load())["models"]["sources"]
-        for source in (
-            "adb_ixian_forge.models.gpt-6-1-sol",
-            "adb_ixian_forge.models.gpt-6-astra",
-            "adb_ixian_forge.models.gpt-6-luna",
-        ):
-            with self.subTest(source=source):
-                self.assertIn(source, sources)
-
-    def test_the_default_models_are_claude(self):
-        # Smart Routing picks a model per subagent task only. The first prompt
-        # and every default stay on Claude models.
-        for key, model in claude_code(load())["default_models"].items():
-            with self.subTest(key=key):
-                self.assertTrue(model.startswith("system.ai.claude-"))
-
-    def test_claude_code_has_exactly_one_model_source(self):
-        self.assertEqual(list(claude_code(load())["models"]), ["sources"])
+        self.assertEqual(
+            codex(load())["models"]["sources"],
+            [
+                "adb_ixian_forge.models.gpt-6-1-sol",
+                "adb_ixian_forge.models.gpt-6-astra",
+                "adb_ixian_forge.models.gpt-6-luna",
+            ],
+        )
 
     def test_the_default_models_are_candidates(self):
-        agent = claude_code(load())
-        for key, model in agent["default_models"].items():
-            with self.subTest(key=key):
-                self.assertIn(model, agent["models"]["sources"])
+        config = load()
+        for name in CANDIDATE_PREFIX:
+            settings = agent(config, name)
+            for key, model in settings["default_models"].items():
+                with self.subTest(agent=name, key=key):
+                    self.assertIn(model, settings["models"]["sources"])
 
     def test_mcp_servers_come_from_system_ai(self):
         self.assertEqual(load()["mcp_servers"], {"sources": ["system.ai.*"]})
@@ -111,6 +165,13 @@ class CodingAgentConfig(unittest.TestCase):
         settings = claude_code(load())["agent_native_config"]["claude_code"]["managed_settings"]
         self.assertFalse(UG_RESERVED_SETTINGS & settings.keys())
         self.assertFalse([k for k in settings.get("env", {}) if k.startswith(("ANTHROPIC_", "CLAUDE_CODE_", "OTEL_"))])
+
+    def test_codex_settings_leave_ug_reserved_keys_alone(self):
+        native = codex(load())["agent_native_config"]["codex"]
+        for section, reserved in UG_RESERVED_CODEX.items():
+            paths = set(dotted_paths(native.get(section, {})))
+            with self.subTest(section=section):
+                self.assertFalse(reserved & paths)
 
     def test_both_laptops_get_the_databricks_skills_plugin(self):
         # Until #13, the Databricks agent skills come from the plugin.

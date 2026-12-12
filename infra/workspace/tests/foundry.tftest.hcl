@@ -194,3 +194,33 @@ run "the_operator_holds_execute_on_every_service" {
     error_message = "The Operator must hold EXECUTE, and only EXECUTE, on every model service."
   }
 }
+
+# Querying a service also needs USE CATALOG and USE SCHEMA on its parents.
+# The catalog's USE CATALOG comes from the workspace-local _workspace_users_
+# group, which Unity Gateway doesn't count: it refused the Operator with
+# "does not have USE CATALOG on Catalog 'adb_ixian_forge'" (#16).
+run "the_operator_can_reach_the_services_schema" {
+  command = plan
+
+  module {
+    source = "./modules/foundry"
+  }
+
+  assert {
+    condition = (
+      databricks_grant.catalog_use.catalog == "adb_ixian_forge" &&
+      databricks_grant.catalog_use.principal == "operator@example.com" &&
+      toset(databricks_grant.catalog_use.privileges) == toset(["USE_CATALOG"])
+    )
+    error_message = "The Operator must hold USE CATALOG, and only that, on adb_ixian_forge."
+  }
+
+  assert {
+    condition = (
+      databricks_grant.schema_use.schema == "adb_ixian_forge.models" &&
+      databricks_grant.schema_use.principal == "operator@example.com" &&
+      toset(databricks_grant.schema_use.privileges) == toset(["USE_SCHEMA"])
+    )
+    error_message = "The Operator must hold USE SCHEMA, and only that, on adb_ixian_forge.models."
+  }
+}

@@ -8,10 +8,7 @@
           "sources": [
             "system.ai.claude-opus-5-5",
             "system.ai.claude-sonnet-5-5",
-            "system.ai.claude-haiku-5-5",
-            "adb_ixian_forge.models.gpt-6-1-sol",
-            "adb_ixian_forge.models.gpt-6-astra",
-            "adb_ixian_forge.models.gpt-6-luna"
+            "system.ai.claude-haiku-5-5"
           ]
         },
         "default_models": {
@@ -45,6 +42,39 @@
                 "type": "command",
                 "command": "[ ! -f ~/.claude/statusline.sh ] || bash ~/.claude/statusline.sh"
               }
+            }
+          }
+        }
+      }
+    },
+    {
+      "agent": "CODING_AGENT_CODEX",
+      "config": {
+        "models": {
+          "sources": [
+            "adb_ixian_forge.models.gpt-6-1-sol",
+            "adb_ixian_forge.models.gpt-6-astra",
+            "adb_ixian_forge.models.gpt-6-luna"
+          ]
+        },
+        "default_models": {
+          "default_model": "adb_ixian_forge.models.gpt-6-1-sol"
+        },
+        "smart_routing": {
+          "enabled": true
+        },
+        "tracing": {
+          "enabled": true
+        },
+        "agent_native_config": {
+          "codex": {
+            "requirements": {
+              "computer_use": { "allow_locked_computer_use": false },
+              "browser_use": { "allow_history_access": false }
+            },
+            "config": {
+              "features": { "fast_mode": true },
+              "agents": { "max_concurrent_threads_per_session": 4 }
             }
           }
         }

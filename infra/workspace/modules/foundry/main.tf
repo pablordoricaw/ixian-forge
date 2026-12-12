@@ -121,3 +121,20 @@ resource "databricks_grant" "model_service_execute" {
   principal     = var.operator
   privileges    = ["EXECUTE"]
 }
+
+# Querying a service also needs USE CATALOG and USE SCHEMA on its parents. The
+# catalog's USE CATALOG comes from the workspace-local _workspace_users_ group,
+# which Unity Gateway doesn't count: it refused the Operator for lacking USE
+# CATALOG (#16). The Operator owns the schema, but the grant is explicit for
+# the same reason.
+resource "databricks_grant" "catalog_use" {
+  catalog    = split(".", var.schema)[0]
+  principal  = var.operator
+  privileges = ["USE_CATALOG"]
+}
+
+resource "databricks_grant" "schema_use" {
+  schema     = var.schema
+  principal  = var.operator
+  privileges = ["USE_SCHEMA"]
+}
