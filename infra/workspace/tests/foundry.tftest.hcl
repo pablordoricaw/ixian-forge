@@ -48,8 +48,8 @@ run "the_model_provider_service_reaches_foundry_with_no_key" {
   }
 
   assert {
-    condition     = databricks_ai_gateway_model_provider_service.foundry.model_provider_service_id == "foundry"
-    error_message = "The model provider service must be named foundry."
+    condition     = databricks_ai_gateway_model_provider_service.foundry.model_provider_service_id == "microsoft_foundry"
+    error_message = "The model provider service must be named microsoft_foundry."
   }
 
   assert {
@@ -106,7 +106,7 @@ run "each_model_service_routes_to_one_foundry_model" {
     target          = databricks_ai_gateway_model_provider_service.foundry
     override_during = plan
     values = {
-      name = "model-provider-services/adb_ixian_forge.models.foundry"
+      name = "model-provider-services/adb_ixian_forge.models.microsoft_foundry"
     }
   }
 
@@ -146,11 +146,11 @@ run "each_model_service_routes_to_one_foundry_model" {
     condition = alltrue([
       for deployment, service in databricks_ai_gateway_model_service.models :
       service.config.routing.destinations[0].destination_type == "DESTINATION_TYPE_EXTERNAL_FOUNDATION_MODEL" &&
-      service.config.routing.destinations[0].external_model_config.model_provider_service == "model-provider-services/adb_ixian_forge.models.foundry" &&
+      service.config.routing.destinations[0].external_model_config.model_provider_service == "model-provider-services/adb_ixian_forge.models.microsoft_foundry" &&
       service.config.routing.destinations[0].external_model_config.target.model == deployment &&
       service.config.routing.destinations[0].traffic_percentage == 100
     ])
-    error_message = "Every model service must send all its traffic to its own deployment behind the foundry model provider service."
+    error_message = "Every model service must send all its traffic to its own deployment behind the microsoft_foundry model provider service."
   }
 }
 
@@ -164,7 +164,7 @@ run "the_operator_holds_execute_on_every_service" {
     target          = databricks_ai_gateway_model_provider_service.foundry
     override_during = plan
     values = {
-      name = "model-provider-services/adb_ixian_forge.models.foundry"
+      name = "model-provider-services/adb_ixian_forge.models.microsoft_foundry"
     }
   }
 
@@ -174,11 +174,11 @@ run "the_operator_holds_execute_on_every_service" {
 
   assert {
     condition = (
-      databricks_grant.model_provider_service_execute.model_provider_service == "model-provider-services/adb_ixian_forge.models.foundry" &&
+      databricks_grant.model_provider_service_execute.model_provider_service == "model-provider-services/adb_ixian_forge.models.microsoft_foundry" &&
       databricks_grant.model_provider_service_execute.principal == "operator@example.com" &&
       toset(databricks_grant.model_provider_service_execute.privileges) == toset(["EXECUTE"])
     )
-    error_message = "The Operator must hold EXECUTE, and only EXECUTE, on the foundry model provider service."
+    error_message = "The Operator must hold EXECUTE, and only EXECUTE, on the microsoft_foundry model provider service."
   }
 
   assert {

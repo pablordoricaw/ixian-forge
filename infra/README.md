@@ -163,7 +163,7 @@ Its code is grouped into child modules, all in one state:
 | [settings](workspace/modules/settings/) | Personal access tokens are off (`enableTokensConfig`), so the only ways in are Entra OAuth (the Operator, `ug`, `omni`) and OAuth for service principals. Legacy access is disabled (`disable_legacy_access`): no direct Hive metastore access, no fallback mode on external locations and no Databricks Runtime before 13.3 LTS. |
 | [previews](workspace/modules/previews/) | Workspace previews through the settings v2 API: Omnigent (`omnigents`) and Unity Gateway Managed Configuration (`unity_gateway_managed_config`, needed to publish the Coding Agent Configuration) are on. |
 | [schemas](workspace/modules/schemas/) | Schemas in `adb_ixian_forge`: `observability` for Unified Tracing, `mcps` and `skills` for the Coding Agents' own MCP services and skills (both empty for now), and `models` for the Unity Gateway services in front of external model providers. |
-| [foundry](workspace/modules/foundry/) | The Unity Gateway side of Microsoft Foundry: the `ac-ixian-forge-foundry` service credential, the `foundry` model provider service, one model service per Foundry model, and `EXECUTE` on all of them for the Operator. See [Microsoft Foundry](#microsoft-foundry). |
+| [foundry](workspace/modules/foundry/) | The Unity Gateway side of Microsoft Foundry: the `ac-ixian-forge-foundry` service credential, the `microsoft_foundry` model provider service, one model service per Foundry model, and `EXECUTE` on all of them for the Operator. See [Microsoft Foundry](#microsoft-foundry). |
 
 ```sh
 az login
@@ -210,7 +210,7 @@ Microsoft Foundry is the first external model provider (ADR-0007): OpenAI `gpt-6
 | Root | What it holds |
 | --- | --- |
 | platform | `aif-ixian-forge`, a Foundry (`AIServices`) resource with key auth off, and a deployment for each model, named after it (GlobalStandard, 100K tokens a minute each, no automatic version upgrades). `ac-ixian-forge-foundry`, a Databricks access connector whose system-assigned managed identity holds Cognitive Services OpenAI User on the Foundry resource. |
-| workspace | The Unity Catalog service credential `ac-ixian-forge-foundry` (that managed identity). The model provider service `adb_ixian_forge.models.foundry`, which authenticates with the service credential and exposes only those three deployments. A model service for each, `adb_ixian_forge.models.gpt-6-1-sol`, `gpt-6-astra` and `gpt-6-luna` (periods aren't allowed in the id), with exactly one destination and no fallback, because Smart Routing ignores fallbacks. The Operator holds `EXECUTE` on all of them. |
+| workspace | The Unity Catalog service credential `ac-ixian-forge-foundry` (that managed identity). The model provider service `adb_ixian_forge.models.microsoft_foundry`, which authenticates with the service credential and exposes only those three deployments. A model service for each, `adb_ixian_forge.models.gpt-6-1-sol`, `gpt-6-astra` and `gpt-6-luna` (periods aren't allowed in the id), with exactly one destination and no fallback, because Smart Routing ignores fallbacks. The Operator holds `EXECUTE` on all of them. |
 
 The Foundry resource goes through `azapi`, like the workspace: `azurerm_cognitive_account` reads both access keys into state even with key auth off. With `disableLocalAuth` the keys can't call the models, and `azapi` stores nothing from the response, so no key is in state. A model provider service can't switch between credential and key auth after it is created.
 

@@ -41,7 +41,7 @@ resource "databricks_credential" "foundry" {
 # beyond the requests Unity Gateway understands.
 resource "databricks_ai_gateway_model_provider_service" "foundry" {
   parent                    = "schemas/${var.schema}"
-  model_provider_service_id = "foundry"
+  model_provider_service_id = "microsoft_foundry"
   comment                   = "Microsoft Foundry (aif-ixian-forge), keyless through the ac-ixian-forge-foundry service credential."
 
   config = {
@@ -67,6 +67,13 @@ resource "databricks_ai_gateway_model_provider_service" "foundry" {
       model            = deployment
       native_api_types = ["openai/v1/responses", "openai/v1/chat/completions"]
     }]
+  }
+
+  # A new id or parent replaces the service. The model services point at it,
+  # so the new one must exist, and the model services move to it, before the
+  # old one is deleted.
+  lifecycle {
+    create_before_destroy = true
   }
 }
 
