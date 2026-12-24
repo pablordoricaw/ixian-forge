@@ -69,6 +69,17 @@ def load():
     return json.loads(CONFIG.read_text())
 
 
+def numbers(value):
+    """Every number anywhere in a JSON value; booleans aren't numbers here."""
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        for item in value:
+            yield from numbers(item)
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        yield value
+
+
 def agent(config, name):
     return next(a["config"] for a in config["enabled_agents"] if a["agent"] == name)
 
@@ -172,6 +183,12 @@ class CodingAgentConfig(unittest.TestCase):
             paths = set(dotted_paths(native.get(section, {})))
             with self.subTest(section=section):
                 self.assertFalse(reserved & paths)
+
+    def test_codex_settings_hold_no_numbers(self):
+        # The published configuration returns 4 as 4.0, and ug writes that to
+        # /etc/codex. Codex refuses a float where it wants an integer, so
+        # `ug codex` can't start.
+        self.assertEqual(list(numbers(codex(load())["agent_native_config"]["codex"])), [])
 
     def test_both_laptops_get_the_databricks_skills_plugin(self):
         # Until #13, the Databricks agent skills come from the plugin.

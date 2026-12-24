@@ -73,8 +73,7 @@
               "browser_use": { "allow_history_access": false }
             },
             "config": {
-              "features": { "fast_mode": true },
-              "agents": { "max_concurrent_threads_per_session": 4 }
+              "features": { "fast_mode": true }
             }
           }
         }
