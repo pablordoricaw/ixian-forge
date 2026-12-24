@@ -33,9 +33,10 @@ resource "databricks_credential" "foundry" {
 # only, so it holds no key, and a service can't switch to key auth later.
 #
 # base_url is required even with a service credential. The docs don't give its
-# format for Foundry (issue #15); this is the resource's OpenAI v1 endpoint,
-# where Foundry serves OpenAI models by deployment name. The live test in #16
-# confirms it.
+# format for Foundry (issue #15); this is the resource's Foundry endpoint with
+# no path. With https://aif-ixian-forge.openai.azure.com/openai/v1, every
+# request got a 404 "Resource not found" from Foundry, the same as for a
+# doubled /openai/v1 path (#16).
 #
 # Only the reviewed deployments are targets, and nothing is forwarded to Foundry
 # beyond the requests Unity Gateway understands.
@@ -49,7 +50,7 @@ resource "databricks_ai_gateway_model_provider_service" "foundry" {
 
     microsoft_foundry = {
       direct = {
-        base_url = "https://aif-ixian-forge.openai.azure.com/openai/v1"
+        base_url = "https://aif-ixian-forge.services.ai.azure.com"
         service_credential = {
           name = "credentials/${databricks_credential.foundry.name}"
         }

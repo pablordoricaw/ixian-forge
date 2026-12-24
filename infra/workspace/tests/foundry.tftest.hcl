@@ -74,8 +74,8 @@ run "the_model_provider_service_reaches_foundry_with_no_key" {
 
   # base_url is required even with a service credential.
   assert {
-    condition     = databricks_ai_gateway_model_provider_service.foundry.config.microsoft_foundry.direct.base_url == "https://aif-ixian-forge.openai.azure.com/openai/v1"
-    error_message = "base_url must be the aif-ixian-forge resource's OpenAI v1 endpoint."
+    condition     = databricks_ai_gateway_model_provider_service.foundry.config.microsoft_foundry.direct.base_url == "https://aif-ixian-forge.services.ai.azure.com"
+    error_message = "base_url must be the aif-ixian-forge resource's Foundry endpoint, without a path."
   }
 
   # Only the reviewed deployment is routable, not every model in Foundry's catalog.
