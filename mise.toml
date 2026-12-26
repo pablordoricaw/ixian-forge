@@ -135,7 +135,7 @@ description = "Symlink agents/laptop (common plus this OS) into the home directo
 run = "python agents/link_laptop_config.py"
 
 [tasks."laptop:pi"]
-description = "Add the Gemini models behind the Unity Gateway to plain Pi (~/.pi/agent/models.json)"
+description = "Add the Gemini and Foundry models behind the Unity Gateway to plain Pi (~/.pi/agent/models.json)"
 run = "python agents/write_pi_models.py"
 
 [tasks.test]

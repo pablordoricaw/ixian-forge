@@ -6,7 +6,7 @@ status: accepted
 
 Each Coding Agent gets its models from an external provider, behind a Unity Gateway model provider service in `adb_ixian_forge`, with one model service per model on top. None come from `system.ai`:
 
-- **Microsoft Foundry** for Codex: OpenAI models, in the same Entra tenant and Azure subscription as the workspace.
+- **Microsoft Foundry** for Codex, and for Pi outside the Coding Agent Configuration: OpenAI models, in the same Entra tenant and Azure subscription as the workspace.
 - **Anthropic** for Claude Code: Claude models, relayed through the caller's own Claude subscription.
 
 Databricks' own models aren't available to this account, for two different reasons:

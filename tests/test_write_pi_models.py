@@ -1,4 +1,4 @@
-"""The Pi task gives plain `pi` the Gemini models behind the Unity Gateway.
+"""The Pi task gives plain `pi` the Gemini and Foundry models behind the Unity Gateway.
 
 `ug pi` can't: ug ignores the model sources a published configuration names for
 Pi (#17). These checks run the task against a temporary HOME.
@@ -29,8 +29,8 @@ class WritePiModels(unittest.TestCase):
         self.path.parent.mkdir(parents=True)
         self.path.write_text(text)
 
-    def provider(self):
-        return json.loads(self.path.read_text())["providers"]["databricks-gemini"]
+    def provider(self, name="databricks-gemini"):
+        return json.loads(self.path.read_text())["providers"][name]
 
     def test_pi_calls_gemini_through_the_unity_gateway(self):
         write_models(self.path, HOST + "/", "adb-ixian-forge")
@@ -38,7 +38,31 @@ class WritePiModels(unittest.TestCase):
         self.assertEqual(self.provider()["baseUrl"], f"{HOST}/ai-gateway/gemini/v1beta")
         self.assertIs(self.provider()["authHeader"], True)
 
-    def test_the_models_are_the_model_services_terraform_creates(self):
+    def test_pi_calls_foundry_through_the_unity_gateway(self):
+        write_models(self.path, HOST + "/", "adb-ixian-forge")
+        foundry = self.provider("databricks-openai")
+        self.assertEqual(foundry["api"], "openai-responses")
+        self.assertEqual(foundry["baseUrl"], f"{HOST}/ai-gateway/codex/v1")
+        self.assertIs(foundry["authHeader"], True)
+
+    def test_the_foundry_models_are_the_model_services_terraform_creates(self):
+        module = (REPO / "infra/workspace/modules/foundry/main.tf").read_text()
+        deployments = re.search(r"^  deployments = \{\n(.*?)^  \}$", module, re.M | re.S).group(1)
+        created = re.findall(r'= "(.+)"$', deployments, re.M)
+        write_models(self.path, HOST, "adb-ixian-forge")
+        self.assertEqual(
+            [model["id"] for model in self.provider("databricks-openai")["models"]],
+            [f"adb_ixian_forge.models.{model}" for model in created],
+        )
+
+    def test_the_claude_models_are_left_out(self):
+        # Their provider service only takes requests that carry a Claude login.
+        write_models(self.path, HOST, "adb-ixian-forge")
+        self.assertEqual(
+            set(json.loads(self.path.read_text())["providers"]), {"databricks-gemini", "databricks-openai"}
+        )
+
+    def test_the_gemini_models_are_the_model_services_terraform_creates(self):
         module = (REPO / "infra/workspace/modules/gemini/main.tf").read_text()
         created = json.loads(re.search(r"^  models = (\[.*\])$", module, re.M).group(1))
         write_models(self.path, HOST, "adb-ixian-forge")
@@ -49,9 +73,11 @@ class WritePiModels(unittest.TestCase):
 
     def test_the_file_holds_a_command_that_gets_a_token_not_a_token(self):
         write_models(self.path, HOST, "adb-ixian-forge")
-        self.assertEqual(
-            self.provider()["apiKey"], f"!ug auth-token --host {HOST} --profile adb-ixian-forge"
-        )
+        for name in ("databricks-gemini", "databricks-openai"):
+            with self.subTest(provider=name):
+                self.assertEqual(
+                    self.provider(name)["apiKey"], f"!ug auth-token --host {HOST} --profile adb-ixian-forge"
+                )
 
     def test_other_providers_and_settings_are_kept(self):
         self.existing('{"other": 1, "providers": {"mine": {"api": "x"}, "databricks-gemini": {"stale": true}}}')
