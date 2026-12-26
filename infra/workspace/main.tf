@@ -36,6 +36,10 @@ module "schemas" {
   source = "./modules/schemas"
 }
 
+module "warehouse" {
+  source = "./modules/warehouse"
+}
+
 module "foundry" {
   source = "./modules/foundry"
 

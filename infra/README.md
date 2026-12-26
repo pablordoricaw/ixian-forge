@@ -165,6 +165,7 @@ Its code is grouped into child modules, all in one state:
 | [settings](workspace/modules/settings/) | Personal access tokens are off (`enableTokensConfig`), so the only ways in are Entra OAuth (the Operator, `ug`, `omni`) and OAuth for service principals. Legacy access is disabled (`disable_legacy_access`): no direct Hive metastore access, no fallback mode on external locations and no Databricks Runtime before 13.3 LTS. |
 | [previews](workspace/modules/previews/) | Workspace previews through the settings v2 API: Omnigent (`omnigents`) and Unity Gateway Managed Configuration (`unity_gateway_managed_config`, needed to publish the Coding Agent Configuration) are on. |
 | [schemas](workspace/modules/schemas/) | Schemas in `adb_ixian_forge`: `observability` for Unified Tracing, `mcps` and `skills` for the Coding Agents' own MCP services and skills (both empty for now), and `models` for the Unity Gateway services in front of external model providers. |
+| [warehouse](workspace/modules/warehouse/) | `wh-ixian-forge`, the one SQL warehouse: serverless, 2X-Small, one cluster, and it stops after 5 idle minutes. It serves the Operator's own queries and the [usage dashboard](#usage-dashboard). |
 | [foundry](workspace/modules/foundry/) | The Unity Gateway side of Microsoft Foundry: the `ac-ixian-forge-foundry` service credential, the `microsoft_foundry` model provider service, one model service per Foundry model, and `EXECUTE` on all of them for the Operator. See [Microsoft Foundry](#microsoft-foundry). |
 | [anthropic](workspace/modules/anthropic/) | The `anthropic_subscription` model provider service, a model service for each of its models (`adb_ixian_forge.models.claude-opus-5-6`, `claude-sonnet-5-6` and `claude-haiku-5-5`), and `EXECUTE` on all of them for the Operator. The provider service relays each caller's own Claude subscription (Pro, Max, Team or Enterprise), so it stores no credential, and the subscription's limits apply. It serves only requests that carry a Claude login, such as `ug claude`, so not a service principal's. |
 | [gemini](workspace/modules/gemini/) | Gemini Enterprise (ADR-0007): the `gemini_enterprise` model provider service, a model service for each Gemini 4 model (`adb_ixian_forge.models.gemini-4-argon`, `gemini-4-carbon`, `gemini-4-hydrogen` and `gemini-4-neon`), and `EXECUTE` on all of them for the Operator. See [Gemini Enterprise](#gemini-enterprise). |
@@ -205,7 +206,28 @@ It also needs the account's Enhanced Unity Gateway preview (the account root) an
 databricks tables get adb_ixian_forge.observability.unity_gateway_otel_spans -p adb-ixian-forge
 ```
 
+Read the latest spans in the SQL editor on `wh-ixian-forge`:
+
+```sql
+SELECT time, service_name, name, status.code, attributes
+FROM adb_ixian_forge.observability.unity_gateway_otel_spans
+WHERE date >= current_date() - INTERVAL 1 DAY
+ORDER BY time DESC
+LIMIT 50;
+```
+
 Only the table's owner can query it until `SELECT` is granted. Databricks doesn't manage the table's lifecycle, and the schema has no `force_destroy`, so Terraform refuses to destroy it while the table is there.
+
+### Usage dashboard
+
+Databricks has a [built-in Unity Gateway dashboard](https://learn.microsoft.com/en-us/azure/databricks/ai-gateway/usage-tracking#built-in-usage-dashboard) for usage, spend, coding agent sessions and performance, over the `system.ai_gateway` tables. An account admin creates it by hand, once, after the workspace root has created the warehouse:
+
+1. In the workspace, open **Unity Gateway** > **Govern** > **Create Usage Dashboard**.
+2. Choose **Account usage** and **Individual data permission**. This workspace is the gateway for all of the Operator's AI coding, so the account view covers the same usage.
+3. Turn **Automatic updates** on and **Scheduled data refresh** off: the refresh would start the warehouse every six hours.
+4. Click **Setup & publish**. It takes the default SQL warehouse, which should be `wh-ixian-forge`.
+
+Then open it with **Govern** > **Usage Dashboard**. It covers the external models too: `system.ai_gateway.external_model_spend` holds the estimated cost of the Foundry, Anthropic and Gemini models (checked 2026-12-26).
 
 ### Microsoft Foundry
 
