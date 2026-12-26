@@ -8,6 +8,7 @@ Agent-facing configuration: what the [Coding Agent Configuration](../GLOSSARY.md
 | [publish_coding_agent_config.py](publish_coding_agent_config.py) | `mise run agents:publish`: creates the configuration once, then updates it |
 | [laptop/](laptop/) | Laptop files `ug` doesn't manage: `common/` for both Local Hosts, `linux/` and `macos/` per OS |
 | [link_laptop_config.py](link_laptop_config.py) | `mise run laptop:link`: symlinks `laptop/` into the home directory |
+| [write_pi_models.py](write_pi_models.py) | `mise run laptop:pi`: gives plain `pi` the Gemini models |
 
 ## The Coding Agent Configuration
 
@@ -56,6 +57,17 @@ ug claude      # or: ug codex
 `ug configure` signs in with OAuth through the browser and sets Claude Code and Codex up from the published configuration. Per user, it writes `~/.claude/ucode-settings.json`, the MCP servers in `~/.claude.json` and its own state in `~/.ucode`. It also tries to update Claude Code's machine-wide managed settings (`/etc/claude-code/managed-settings.json` on Linux, `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS), which needs an administrator password. Don't put any of these files in the repo. `ug upgrade` updates `ug`. `ug status` and `ug doctor` show and check the setup.
 
 Smart Routing is off for now. When it is back on, it needs Claude Code 2.1.290 or later, and Codex CLI 0.171.0 or later.
+
+### Pi
+
+Pi uses the four Gemini 4 models ([infra/README.md](../infra/README.md#gemini-enterprise)), and it isn't in the Coding Agent Configuration. `ug` 0.2.2 reads the models a configuration names for Pi in `sources` but never passes them on, so `ug pi` would offer `system.ai` models instead (#17; the latest `ug` on 2026-12-26 does the same). Until that is fixed, set up plain `pi`:
+
+```sh
+mise run laptop:pi
+pi --model databricks-gemini/adb_ixian_forge.models.gemini-4-argon
+```
+
+The task adds a `databricks-gemini` provider to `~/.pi/agent/models.json` and keeps the rest of the file. It takes the workspace URL from the `adb-ixian-forge` CLI profile, and Pi gets its tokens from `ug auth-token`, so the file holds no secret. Pi's default model doesn't change: pick a Gemini model with `--model` or `/model`. Run it again after the Gemini models change. Pi has no Unified Tracing of its own here, and `ug configure` doesn't manage this setup.
 
 ### Laptop files
 

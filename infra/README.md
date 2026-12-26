@@ -329,7 +329,7 @@ The live test (#17, 2026-12-26) found:
 
 The provider type can't be changed after creation, and an update can't switch between key and credential authentication.
 
-So the Coding Agent Configuration doesn't name them (ADR-0007).
+The Coding Agent Configuration doesn't name them: `ug` can't give them to Pi yet, so [agents/README.md](../agents/README.md#pi) sets Pi up without it.
 
 ### The Databricks Sandbox preview
 

@@ -134,6 +134,10 @@ run = "python agents/publish_coding_agent_config.py"
 description = "Symlink agents/laptop (common plus this OS) into the home directory; existing files are backed up"
 run = "python agents/link_laptop_config.py"
 
+[tasks."laptop:pi"]
+description = "Add the Gemini models behind the Unity Gateway to plain Pi (~/.pi/agent/models.json)"
+run = "python agents/write_pi_models.py"
+
 [tasks.test]
 description = "Bootstrap, platform, account, workspace and gcp plan tests (mock providers), the backend-block checks and the agents tests"
 run = """
