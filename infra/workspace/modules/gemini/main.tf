@@ -20,8 +20,9 @@ locals {
 # multi-regions; Hydrogen, Carbon and Neon have no single region such as
 # us-central1.
 #
-# Only the reviewed models are targets, and nothing is forwarded to Google
-# beyond the requests Unity Gateway understands.
+# Only the reviewed models are targets. Query parameters are forwarded to
+# Google, unlike in the other provider modules, because streaming needs one;
+# headers and paths Unity Gateway doesn't manage are not.
 resource "databricks_ai_gateway_model_provider_service" "gemini" {
   parent                    = "schemas/${var.schema}"
   model_provider_service_id = "gemini_enterprise"
@@ -42,16 +43,21 @@ resource "databricks_ai_gateway_model_provider_service" "gemini" {
       }
     }
 
-    allow_all_targets        = false
-    forward_headers          = false
-    forward_query_parameters = false
-    forward_unmanaged_paths  = false
+    allow_all_targets       = false
+    forward_headers         = false
+    forward_unmanaged_paths = false
 
-    # The docs don't name Gemini's API type. This is ug's name for it
-    # (ucode/constants.py in unity-gateway).
+    # Pi asks for server-sent events with ?alt=sse. Without it Google streams a
+    # JSON array, which Pi can't read (#17). There is no setting for a single
+    # parameter: it's all or none.
+    forward_query_parameters = true
+
+    # The docs don't name Gemini's API types. The first is ug's name for it
+    # (ucode/constants.py in unity-gateway); the second, which Pi uses for every
+    # request, comes from the gateway's own error when it isn't listed.
     targets = [for model in local.models : {
       model            = model
-      native_api_types = ["gemini/v1/generateContent"]
+      native_api_types = ["gemini/v1/generateContent", "gemini/v1/streamGenerateContent"]
     }]
   }
 }

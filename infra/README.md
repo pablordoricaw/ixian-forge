@@ -312,7 +312,7 @@ Unity Gateway doesn't pick up the new value everywhere at once: for a while, som
 
 `mise run workspace:plan` (which takes the project the same way `gcp:plan` does) and `mise run workspace:apply` then create:
 
-- `adb_ixian_forge.models.gemini_enterprise`, the model provider service. It calls the project's Vertex AI in the `global` region with the key from the secret, and exposes only the four Gemini 4 models, with the native API type `gemini/v1/generateContent`. It forwards no headers, query parameters or unmanaged paths.
+- `adb_ixian_forge.models.gemini_enterprise`, the model provider service. It calls the project's Vertex AI in the `global` region with the key from the secret, and exposes only the four Gemini 4 models, with the native API types `gemini/v1/generateContent` and `gemini/v1/streamGenerateContent`. It forwards query parameters to Google, which streaming needs, but no headers or unmanaged paths.
 - A model service for each: `adb_ixian_forge.models.gemini-4-argon`, `gemini-4-carbon`, `gemini-4-hydrogen` and `gemini-4-neon`, with exactly one destination and no fallback.
 - `EXECUTE` for the Operator on all of them.
 
@@ -321,8 +321,11 @@ All four models answer in the project's `global` location when called directly a
 The live test (#17, 2026-12-26) found:
 
 - **`region: global` works**, though the Databricks docs only give a single region as an example.
-- **The native API type is `gemini/v1/generateContent`.** The Databricks docs don't name it; it comes from `ug`'s source.
-- **No Coding Agent here can use them yet.** Each model service serves `gemini/v1/generateContent`, `gemini/v1/streamGenerateContent` and `mlflow/v1/chat/completions`. A Codex Responses request is refused ("Unsupported combination of api_type=openai/v1/responses and native_api_types=[gemini/v1/generateContent]"), and `anthropic/v1/messages` isn't served either.
+- **The native API types are `gemini/v1/generateContent` and `gemini/v1/streamGenerateContent`.** The Databricks docs don't name them. The first comes from `ug`'s source, the second from the gateway's error when a client streams and it isn't listed.
+- **Streaming clients need query parameters forwarded.** Pi asks for server-sent events with `?alt=sse`. With `forward_query_parameters` off, Google streams a JSON array instead and Pi fails with "Incomplete JSON segment at the end". The setting is all or none, so every query parameter a caller sends reaches Google.
+- **Tool use works through the gateway.** With direct streaming requests, all four models called a tool and used its result.
+- **Pi can use them.** With Pi 1.11.0, all four models read a file with Pi's `read` tool and answered from it. Editing files, running commands and long sessions weren't tried.
+- **Codex can't use them, and Claude Code wasn't tried.** Each model service serves `gemini/v1/generateContent`, `gemini/v1/streamGenerateContent` and `mlflow/v1/chat/completions`. A Codex Responses request is refused ("Unsupported combination of api_type=openai/v1/responses and native_api_types=[gemini/v1/generateContent]"), and `anthropic/v1/messages` isn't served either.
 
 The provider type can't be changed after creation, and an update can't switch between key and credential authentication.
 

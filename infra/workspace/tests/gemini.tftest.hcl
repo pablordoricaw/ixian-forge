@@ -87,22 +87,29 @@ run "the_provider_service_exposes_only_the_gemini_4_models" {
     error_message = "The provider service's targets must be exactly Gemini 4 Argon, Carbon, Hydrogen and Neon."
   }
 
-  # The API Vertex AI serves Gemini through, by ug's name for it.
+  # Both of Gemini's APIs: Pi always streams, and the gateway refuses an API
+  # type the target doesn't list.
   assert {
     condition = alltrue([
       for target in databricks_ai_gateway_model_provider_service.gemini.config.targets :
-      target.native_api_types == tolist(["gemini/v1/generateContent"])
+      target.native_api_types == tolist(["gemini/v1/generateContent", "gemini/v1/streamGenerateContent"])
     ])
-    error_message = "Every target's native API type must be gemini/v1/generateContent."
+    error_message = "Every target's native API types must be gemini/v1/generateContent and gemini/v1/streamGenerateContent."
+  }
+
+  # Pi asks for server-sent events with ?alt=sse and can't read the JSON array
+  # Google streams without it.
+  assert {
+    condition     = databricks_ai_gateway_model_provider_service.gemini.config.forward_query_parameters == true
+    error_message = "The provider service must forward query parameters, or Google never sees the alt=sse that Pi's streaming needs."
   }
 
   assert {
     condition = (
       databricks_ai_gateway_model_provider_service.gemini.config.forward_headers != true &&
-      databricks_ai_gateway_model_provider_service.gemini.config.forward_query_parameters != true &&
       databricks_ai_gateway_model_provider_service.gemini.config.forward_unmanaged_paths != true
     )
-    error_message = "The provider service must forward no headers, query parameters or unmanaged paths to Google."
+    error_message = "The provider service must forward no headers or unmanaged paths to Google."
   }
 }
 
