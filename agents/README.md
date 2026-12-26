@@ -34,7 +34,7 @@ Neither Terraform nor the Databricks SDK covers the coding-agent-configs API, so
 mise run agents:publish
 ```
 
-The workspace holds one configuration. The first run creates it (`POST /api/ai-gateway/v2/coding-agent-configs`). Later runs update it in place (`PATCH` with an `update_mask` naming every top-level field, so a field removed from the file is cleared). Developers pick up a change the next time `ug` launches an agent, or right away with `ug configure`. Check what the workspace holds with:
+The workspace holds one configuration. The first run creates it (`POST /api/ai-gateway/v2/coding-agent-configs`). Later runs update it in place (`PATCH` with an `update_mask` naming every top-level field, so a field removed from the file is cleared). A change reaches a Local Host only when `ug configure` runs there again: `ug` launches agents from the copy it saved in `/etc/unitygateway/managed-settings.json`, not from the workspace. Check what the workspace holds with:
 
 ```sh
 databricks api get /api/ai-gateway/v2/coding-agent-configs -p adb-ixian-forge
