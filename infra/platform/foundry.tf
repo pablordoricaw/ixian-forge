@@ -45,8 +45,10 @@ locals {
   }
 }
 
-# Capacity is in thousands of tokens per minute: 100K of the 250K GlobalStandard
-# quota East US 2 gives this subscription for each model.
+# Capacity is in thousands of tokens per minute: all of the 250K GlobalStandard
+# quota East US 2 gives this subscription for each model. At 100K, one Codex
+# session with a subagent hit the limit: it sent 154K input tokens in a minute
+# (#16). Going higher needs a quota increase from Azure first.
 resource "azurerm_cognitive_deployment" "models" {
   for_each = local.foundry_models
 
@@ -62,7 +64,7 @@ resource "azurerm_cognitive_deployment" "models" {
 
   sku {
     name     = "GlobalStandard"
-    capacity = 100
+    capacity = 250
   }
 }
 

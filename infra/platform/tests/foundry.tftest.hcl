@@ -108,6 +108,12 @@ run "foundry_serves_three_pinned_openai_models" {
     condition     = alltrue([for deployment in azurerm_cognitive_deployment.models : deployment.sku[0].name == "GlobalStandard"])
     error_message = "Every deployment must be pay-per-token GlobalStandard."
   }
+
+  # One Codex session with a subagent went over 100K tokens a minute (#16).
+  assert {
+    condition     = alltrue([for deployment in azurerm_cognitive_deployment.models : deployment.sku[0].capacity == 250])
+    error_message = "Every deployment must have the full 250K tokens a minute of quota."
+  }
 }
 
 run "the_unity_catalog_service_credential_identity_can_call_the_model" {
