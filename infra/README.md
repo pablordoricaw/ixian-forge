@@ -114,7 +114,7 @@ Its code is grouped into child modules, all in one state:
 | Module | What it holds |
 | --- | --- |
 | [network_policy](account/modules/network_policy/) | `np-full-access`, a named network policy with `FULL_ACCESS` egress, bound to the workspace (ADR-0002). Turning on serverless egress control shows up as drift. |
-| [previews](account/modules/previews/) | Account previews through the settings v2 API: Enhanced Unity Gateway (`ai_gateway_v2_preview`) is on. |
+| [previews](account/modules/previews/) | Account previews through the settings v2 API: Enhanced Unity Gateway (`ai_gateway_v2_preview`), Smart Routing (`smart_routing`) and TypeSafe AI Models (`enable_typesafe_ai_models`) are on. TypeSafe AI, Inc.'s own terms, not Databricks', cover what is sent to its models. |
 | [identities](account/modules/identities/) | `sp-cloud-agents`, the Databricks-managed service principal Cloud Agents run as. It has no Entra app registration and no admin role, and is a plain user of the workspace. |
 | [metastore](account/modules/metastore/) | The account group `metastore-admins`, with the Operator as its only member, owns the `eastus2` metastore Databricks created with the workspace (ADR-0006). The root imports the metastore only for that, and `prevent_destroy` stops Terraform from deleting or replacing it. Never delete or rename the module call: that would destroy the metastore with the guard gone. ADR-0006 gives the `removed` block to use instead. |
 | [budget](account/modules/budget/) | `unity-gateway-monthly`, the budget on all Unity Gateway spend in the account and the only cost guardrail. It emails the Operator at $500 a month. At $1000 a month it blocks further Unity Gateway requests and emails the Operator again. |

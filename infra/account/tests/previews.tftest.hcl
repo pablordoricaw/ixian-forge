@@ -24,3 +24,22 @@ run "enhanced_unity_gateway_preview_is_on" {
     error_message = "The Enhanced Unity Gateway preview must be on."
   }
 }
+
+run "smart_routing_and_typesafe_ai_models_are_on" {
+  command = plan
+
+  module {
+    source = "./modules/previews"
+  }
+
+  assert {
+    condition     = databricks_account_setting_v2.smart_routing.name == "smart_routing" && databricks_account_setting_v2.smart_routing.boolean_val.value == true
+    error_message = "The Smart Routing setting (smart_routing) must be on."
+  }
+
+  # Smart Routing calls its router model over a TypeSafe API.
+  assert {
+    condition     = databricks_account_setting_v2.typesafe_ai_models.name == "enable_typesafe_ai_models" && databricks_account_setting_v2.typesafe_ai_models.boolean_val.value == true
+    error_message = "The TypeSafe AI Models preview (enable_typesafe_ai_models) must be on."
+  }
+}
