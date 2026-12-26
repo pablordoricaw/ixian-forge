@@ -3,8 +3,10 @@
     python agents/write_pi_models.py [--profile adb-ixian-forge]
 
 Adds the databricks-gemini and databricks-openai providers to
-~/.pi/agent/models.json and keeps everything else in the file. The workspace URL comes from the Databricks CLI
-profile, so it isn't committed. Pi runs `ug auth-token` for a token when it
+~/.pi/agent/models.json and makes a Gemini model Pi's default in settings.json,
+so that Pi, also under Omnigent, doesn't start on a model that skips the
+gateway. Everything else in both files is kept. The workspace URL comes from
+the Databricks CLI profile, so it isn't committed. Pi runs `ug auth-token` for a token when it
 needs one, so the file holds no secret.
 
 This stands in for `ug pi`, which ignores the model sources a published Coding
@@ -46,9 +48,35 @@ PROVIDERS = {
     },
 }
 
+DEFAULT = {"defaultProvider": "databricks-gemini", "defaultModel": "adb_ixian_forge.models.gemini-4-argon"}
+
 
 class PiModelsError(Exception):
     pass
+
+
+def read_json(path):
+    try:
+        config = json.loads(path.read_text()) if path.exists() else {}
+    except ValueError as exc:
+        raise PiModelsError(f"{path} isn't plain JSON ({exc}). Fix it or move it away first.") from exc
+    if not isinstance(config, dict):
+        raise PiModelsError(f"{path} isn't a Pi config file. Fix it or move it away first.")
+    return config
+
+
+def write_json(path, config):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(config, indent=2) + "\n")
+
+
+def write_default(path):
+    """Set Pi's default model in path; return whether the file changed."""
+    settings = read_json(path)
+    if all(settings.get(key) == value for key, value in DEFAULT.items()):
+        return False
+    write_json(path, {**settings, **DEFAULT})
+    return True
 
 
 def provider(spec, host, profile):
@@ -65,11 +93,8 @@ def provider(spec, host, profile):
 
 def write_models(path, host, profile):
     """Add or replace the providers in path; return whether the file changed."""
-    try:
-        config = json.loads(path.read_text()) if path.exists() else {}
-    except ValueError as exc:
-        raise PiModelsError(f"{path} isn't plain JSON ({exc}). Fix it or move it away first.") from exc
-    if not isinstance(config, dict) or not isinstance(config.get("providers", {}), dict):
+    config = read_json(path)
+    if not isinstance(config.get("providers", {}), dict):
         raise PiModelsError(f"{path} isn't a Pi models file. Fix it or move it away first.")
 
     wanted = {name: provider(spec, host, profile) for name, spec in PROVIDERS.items()}
@@ -77,8 +102,7 @@ def write_models(path, host, profile):
     if all(providers.get(name) == entry for name, entry in wanted.items()):
         return False
     providers.update(wanted)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(config, indent=2) + "\n")
+    write_json(path, config)
     return True
 
 
@@ -103,13 +127,17 @@ def main(argv=None):
     parser.add_argument("--profile", default="adb-ixian-forge")
     args = parser.parse_args(argv)
 
-    path = Path.home() / ".pi" / "agent" / "models.json"
+    agent = Path.home() / ".pi" / "agent"
+    models, settings = agent / "models.json", agent / "settings.json"
     try:
-        changed = write_models(path, workspace_host(args.profile), args.profile)
+        host = workspace_host(args.profile)
+        read_json(settings)  # refuse a bad file before writing either
+        results = [(models, write_models(models, host, args.profile)), (settings, write_default(settings))]
     except PiModelsError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    print(f"Wrote {path}." if changed else f"{path} is already up to date.")
+    for path, changed in results:
+        print(f"Wrote {path}." if changed else f"{path} is already up to date.")
     return 0
 
 

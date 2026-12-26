@@ -8,7 +8,8 @@ Agent-facing configuration: what the [Coding Agent Configuration](../GLOSSARY.md
 | [publish_coding_agent_config.py](publish_coding_agent_config.py) | `mise run agents:publish`: creates the configuration once, then updates it |
 | [laptop/](laptop/) | Laptop files `ug` doesn't manage: `common/` for both Local Hosts, `linux/` and `macos/` per OS |
 | [link_laptop_config.py](link_laptop_config.py) | `mise run laptop:link`: symlinks `laptop/` into the home directory |
-| [write_pi_models.py](write_pi_models.py) | `mise run laptop:pi`: gives plain `pi` the Gemini and Foundry models |
+| [write_pi_models.py](write_pi_models.py) | `mise run laptop:pi`: gives `pi` the Gemini and Foundry models and a default among them |
+| [write_omnigent_config.py](write_omnigent_config.py) | `mise run laptop:omni`: points Omnigent at the workspace, with sessions going through the Unity Gateway |
 
 ## The Coding Agent Configuration
 
@@ -64,12 +65,39 @@ Pi uses the four Gemini 4 models ([infra/README.md](../infra/README.md#gemini-en
 
 ```sh
 mise run laptop:pi
-pi --model databricks-gemini/adb_ixian_forge.models.gemini-4-argon
+pi
 ```
 
-The task adds the `databricks-gemini` and `databricks-openai` providers to `~/.pi/agent/models.json` and keeps the rest of the file. It takes the workspace URL from the `adb-ixian-forge` CLI profile, and Pi gets its tokens from `ug auth-token`, so the file holds no secret. Pi's default model doesn't change: pick another with `--model` or `/model`. Run the task again after the Gemini or Foundry models change. Unity Gateway traces each of Pi's model requests, but Pi sends no spans of its own, and `ug configure` doesn't manage this setup.
+The task adds the `databricks-gemini` and `databricks-openai` providers to `~/.pi/agent/models.json` and keeps the rest of the file. It takes the workspace URL from the `adb-ixian-forge` CLI profile, and Pi gets its tokens from `ug auth-token`, so the file holds no secret. It also makes `gemini-4-argon` Pi's default in `~/.pi/agent/settings.json`; pick another with `--model` or `/model`. Then run `/logout` in Pi and remove the Anthropic login, if there is one: a model picked from a provider you are logged in to directly skips the gateway. Run the task again after the Gemini or Foundry models change. Unity Gateway traces each of Pi's model requests, but Pi sends no spans of its own, and `ug configure` doesn't manage this setup.
 
 The Claude models are left out. Their provider service relays the caller's Claude login, and Pi sends only a Databricks token, so the gateway refuses it: "This Anthropic Model Provider Service uses relayed authentication and can only be invoked by a relayed (credential-swapped) request" (checked 2026-12-26). Anthropic also [limits subscription logins](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) to Claude Code and its other native apps. Claude in Pi through the gateway would need a provider service with its own credential, such as an Anthropic API key (ADR-0007 holds that in reserve).
+
+### Omnigent
+
+Each laptop is also an Omnigent Local Host: a session started from the web UI or the mobile app runs here. It needs tmux, Node, Python and, on Linux, bubblewrap. [Install the Omnigent CLI](https://docs.databricks.com/aws/en/omnigent/), and do the steps above first, Pi included. Then:
+
+```sh
+omnigent login "$(terraform -chdir=infra/platform output -raw workspace_url)/omnigent"
+mise run laptop:omni
+omnigent host enable   # a per-user service, so the host is there after a reboot
+```
+
+Run `omnigent host enable` from a plain terminal, not from inside a Coding Agent session: the service keeps some of that shell's environment variables, such as `PATH` and `CLAUDE_CODE_*`.
+
+`omnigent host status` shows the connection, and `omnigent host disable` removes the service. After changing the config, or after `mise run laptop:omni` changes it, restart the host.
+
+The task sets `server`, starts Claude Code and Codex through `ug`, and adds a provider entry each for Codex and Pi in `~/.omnigent/config.yaml`, and keeps the rest of the file. Without those entries the web UI shows the two as not configured. Don't add providers of your own for Codex or Pi. The file isn't linked from the repo, because Omnigent writes the laptop's host id and the workspace URL into it.
+
+| Agent | How its model calls reach the Unity Gateway |
+| --- | --- |
+| Claude Code | `ug claude`, which runs the proxy that relays the Claude subscription |
+| Codex | `ug codex`; `ug configure` also sets the gateway machine-wide in `/etc/codex` |
+| Pi | Its own `~/.pi/agent`, set up by `mise run laptop:pi` |
+
+Two things skip the gateway and use the Claude subscription directly:
+
+- **Automatic session titles** for Claude Code sessions. Omnigent 0.27.0 generates them with plain `claude`. Turn them off in the Omnigent settings, in each browser and app.
+- **Agents on the Claude SDK harness**, such as the bundled `polly` and `debby`. The settings here cover only the native Claude Code, Codex and Pi sessions.
 
 ### Laptop files
 

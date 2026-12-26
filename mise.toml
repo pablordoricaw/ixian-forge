@@ -135,8 +135,12 @@ description = "Symlink agents/laptop (common plus this OS) into the home directo
 run = "python agents/link_laptop_config.py"
 
 [tasks."laptop:pi"]
-description = "Add the Gemini and Foundry models behind the Unity Gateway to plain Pi (~/.pi/agent/models.json)"
+description = "Add the Gemini and Foundry models behind the Unity Gateway to Pi (~/.pi/agent) and make a Gemini model its default"
 run = "python agents/write_pi_models.py"
+
+[tasks."laptop:omni"]
+description = "Point Omnigent at the workspace and start Claude Code and Codex through ug (~/.omnigent/config.yaml)"
+run = "uv run agents/write_omnigent_config.py"
 
 [tasks.test]
 description = "Bootstrap, platform, account, workspace and gcp plan tests (mock providers), the backend-block checks and the agents tests"
@@ -151,5 +155,5 @@ terraform -chdir=infra/workspace init -backend=false -input=false > /dev/null
 terraform -chdir=infra/workspace test
 terraform -chdir=infra/gcp init -backend=false -input=false > /dev/null
 terraform -chdir=infra/gcp test
-python -m unittest discover -s tests -v
+uv run --with pyyaml==6.0.3 python -m unittest discover -s tests -v
 """

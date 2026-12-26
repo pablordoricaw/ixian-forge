@@ -14,7 +14,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "agents"))
 
-from write_pi_models import PiModelsError, write_models  # noqa: E402
+from write_pi_models import PiModelsError, write_default, write_models  # noqa: E402
 
 HOST = "https://adb-1234567890123456.7.azuredatabricks.net"
 
@@ -86,6 +86,16 @@ class WritePiModels(unittest.TestCase):
         self.assertEqual(written["other"], 1)
         self.assertEqual(written["providers"]["mine"], {"api": "x"})
         self.assertNotIn("stale", self.provider())
+
+    def test_pi_starts_on_a_model_behind_the_gateway(self):
+        write_models(self.path, HOST, "adb-ixian-forge")
+        settings = self.path.with_name("settings.json")
+        settings.write_text('{"theme": "dark", "defaultProvider": "anthropic"}')
+        self.assertTrue(write_default(settings))
+        written = json.loads(settings.read_text())
+        self.assertEqual(written["theme"], "dark")
+        self.assertIn(written["defaultModel"], [m["id"] for m in self.provider(written["defaultProvider"])["models"]])
+        self.assertFalse(write_default(settings))
 
     def test_a_second_run_changes_nothing(self):
         self.assertTrue(write_models(self.path, HOST, "adb-ixian-forge"))
