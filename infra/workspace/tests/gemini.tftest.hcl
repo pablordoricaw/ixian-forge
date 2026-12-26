@@ -18,25 +18,24 @@ run "gemini_comes_from_the_operators_google_cloud_project" {
   }
 
   assert {
-    condition     = databricks_ai_gateway_model_provider_service.gemini_enterprise.parent == "schemas/adb_ixian_forge.models"
+    condition     = databricks_ai_gateway_model_provider_service.gemini.parent == "schemas/adb_ixian_forge.models"
     error_message = "The Gemini Enterprise provider service lives in adb_ixian_forge.models."
   }
 
   assert {
-    condition     = databricks_ai_gateway_model_provider_service.gemini_enterprise.config.provider_type == "EXTERNAL_MODEL_PROVIDER_TYPE_GEMINI_ENTERPRISE"
+    condition     = databricks_ai_gateway_model_provider_service.gemini.config.provider_type == "EXTERNAL_MODEL_PROVIDER_TYPE_GEMINI_ENTERPRISE"
     error_message = "The provider service must be a Gemini Enterprise one: the provider type can't be changed after creation."
   }
 
   assert {
-    condition     = databricks_ai_gateway_model_provider_service.gemini_enterprise.config.gemini_enterprise.direct.project_id == "ixian-forge-gemini"
+    condition     = databricks_ai_gateway_model_provider_service.gemini.config.gemini_enterprise.direct.project_id == "ixian-forge-gemini"
     error_message = "The provider service must call the Google Cloud project the gcp root creates."
   }
 
-  # Gemini 4 Hydrogen is served only from global, us and eu. Whether the
-  # provider service takes global is what issue #17 finds out.
+  # Every Gemini 4 model is served from global.
   assert {
-    condition     = databricks_ai_gateway_model_provider_service.gemini_enterprise.config.gemini_enterprise.direct.region == "global"
-    error_message = "The provider service must use the global endpoint, which Gemini 4 Hydrogen needs."
+    condition     = databricks_ai_gateway_model_provider_service.gemini.config.gemini_enterprise.direct.region == "global"
+    error_message = "The provider service must use the global endpoint, which serves every Gemini 4 model."
   }
 }
 
@@ -51,17 +50,17 @@ run "the_api_key_is_only_a_reference_to_a_unity_catalog_secret" {
   }
 
   assert {
-    condition     = databricks_ai_gateway_model_provider_service.gemini_enterprise.config.gemini_enterprise.direct.api_key.secret_reference.name == "secrets/adb_ixian_forge.models.gemini_enterprise_api_key"
+    condition     = databricks_ai_gateway_model_provider_service.gemini.config.gemini_enterprise.direct.api_key.secret_reference.name == "secrets/adb_ixian_forge.models.gemini_enterprise_api_key"
     error_message = "The API key must come from the adb_ixian_forge.models.gemini_enterprise_api_key secret."
   }
 
   assert {
-    condition     = databricks_ai_gateway_model_provider_service.gemini_enterprise.config.gemini_enterprise.direct.service_credential == null
+    condition     = databricks_ai_gateway_model_provider_service.gemini.config.gemini_enterprise.direct.service_credential == null
     error_message = "Service credentials work only on GCP-hosted workspaces: from Azure the provider service takes an API key."
   }
 }
 
-run "the_provider_service_exposes_only_gemini_4_hydrogen" {
+run "the_provider_service_exposes_only_the_gemini_4_models" {
   command = plan
 
   module {
@@ -69,76 +68,107 @@ run "the_provider_service_exposes_only_gemini_4_hydrogen" {
   }
 
   assert {
-    condition     = databricks_ai_gateway_model_provider_service.gemini_enterprise.config.allow_all_targets == false
+    condition     = databricks_ai_gateway_model_provider_service.gemini.model_provider_service_id == "gemini_enterprise"
+    error_message = "The model provider service must be named gemini_enterprise."
+  }
+
+  assert {
+    condition     = databricks_ai_gateway_model_provider_service.gemini.config.allow_all_targets == false
     error_message = "The provider service must list its models: allow_all_targets would let any Gemini model through unreviewed."
   }
 
   assert {
-    condition = (
-      length(databricks_ai_gateway_model_provider_service.gemini_enterprise.config.targets) == 1
-      && databricks_ai_gateway_model_provider_service.gemini_enterprise.config.targets[0].model == "gemini-4-hydrogen"
-    )
-    error_message = "The provider service's only target is gemini-4-hydrogen."
+    condition = toset([for target in databricks_ai_gateway_model_provider_service.gemini.config.targets : target.model]) == toset([
+      "gemini-4-argon",
+      "gemini-4-carbon",
+      "gemini-4-hydrogen",
+      "gemini-4-neon",
+    ])
+    error_message = "The provider service's targets must be exactly Gemini 4 Argon, Carbon, Hydrogen and Neon."
   }
 
-  # Claude Code calls models through the Anthropic Messages API.
+  # The API Vertex AI serves Gemini through, by ug's name for it.
   assert {
-    condition     = contains(databricks_ai_gateway_model_provider_service.gemini_enterprise.config.targets[0].native_api_types, "anthropic/v1/messages")
-    error_message = "The target must be served through the Anthropic Messages API, which Claude Code needs."
+    condition = alltrue([
+      for target in databricks_ai_gateway_model_provider_service.gemini.config.targets :
+      target.native_api_types == tolist(["gemini/v1/generateContent"])
+    ])
+    error_message = "Every target's native API type must be gemini/v1/generateContent."
+  }
+
+  assert {
+    condition = (
+      databricks_ai_gateway_model_provider_service.gemini.config.forward_headers != true &&
+      databricks_ai_gateway_model_provider_service.gemini.config.forward_query_parameters != true &&
+      databricks_ai_gateway_model_provider_service.gemini.config.forward_unmanaged_paths != true
+    )
+    error_message = "The provider service must forward no headers, query parameters or unmanaged paths to Google."
+  }
+}
+
+run "each_model_service_routes_to_one_gemini_model" {
+  command = plan
+
+  override_resource {
+    target          = databricks_ai_gateway_model_provider_service.gemini
+    override_during = plan
+    values = {
+      name = "model-provider-services/adb_ixian_forge.models.gemini_enterprise"
+    }
+  }
+
+  module {
+    source = "./modules/gemini"
+  }
+
+  assert {
+    condition = {
+      for model, service in databricks_ai_gateway_model_service.models :
+      model => service.model_service_id
+      } == {
+      "gemini-4-argon"    = "gemini-4-argon"
+      "gemini-4-carbon"   = "gemini-4-carbon"
+      "gemini-4-hydrogen" = "gemini-4-hydrogen"
+      "gemini-4-neon"     = "gemini-4-neon"
+    }
+    error_message = "There must be one model service per Gemini 4 model, named after it."
+  }
+
+  assert {
+    condition     = alltrue([for service in databricks_ai_gateway_model_service.models : service.parent == "schemas/adb_ixian_forge.models"])
+    error_message = "Every model service must live in adb_ixian_forge.models."
   }
 
   assert {
     condition = alltrue([
-      for forward in [
-        databricks_ai_gateway_model_provider_service.gemini_enterprise.config.forward_headers,
-        databricks_ai_gateway_model_provider_service.gemini_enterprise.config.forward_query_parameters,
-        databricks_ai_gateway_model_provider_service.gemini_enterprise.config.forward_unmanaged_paths,
-      ] : forward != true
+      for service in databricks_ai_gateway_model_service.models :
+      length(service.config.routing.destinations) == 1 && service.config.routing.fallback == null
     ])
-    error_message = "The provider service must not forward headers, query parameters or unmanaged paths to Google."
+    error_message = "Every model service must have exactly one destination and no fallback."
+  }
+
+  assert {
+    condition = alltrue([
+      for model, service in databricks_ai_gateway_model_service.models :
+      service.config.routing.destinations[0].destination_type == "DESTINATION_TYPE_EXTERNAL_FOUNDATION_MODEL" &&
+      service.config.routing.destinations[0].external_model_config.model_provider_service == "model-provider-services/adb_ixian_forge.models.gemini_enterprise" &&
+      service.config.routing.destinations[0].external_model_config.target.model == model &&
+      service.config.routing.destinations[0].traffic_percentage == 100
+    ])
+    error_message = "Every model service must send all its traffic to its own model behind the gemini_enterprise model provider service."
   }
 }
 
-# Smart Routing ignores fallbacks, so the model service Claude Code routes to has
-# exactly one destination.
-run "the_model_service_has_exactly_one_destination" {
+run "the_operator_holds_execute_on_every_gemini_service" {
   command = plan
 
-  module {
-    source = "./modules/gemini"
+  override_resource {
+    target          = databricks_ai_gateway_model_provider_service.gemini
+    override_during = plan
+    values = {
+      name = "model-provider-services/adb_ixian_forge.models.gemini_enterprise"
+    }
   }
-
-  assert {
-    condition     = databricks_ai_gateway_model_service.gemini_4_hydrogen.parent == "schemas/adb_ixian_forge.models"
-    error_message = "The Gemini model service lives in adb_ixian_forge.models."
-  }
-
-  assert {
-    condition     = databricks_ai_gateway_model_service.gemini_4_hydrogen.model_service_id == "gemini_4_hydrogen"
-    error_message = "The model service is adb_ixian_forge.models.gemini_4_hydrogen, the name the Coding Agent Configuration uses."
-  }
-
-  assert {
-    condition = (
-      length(databricks_ai_gateway_model_service.gemini_4_hydrogen.config.routing.destinations) == 1
-      && databricks_ai_gateway_model_service.gemini_4_hydrogen.config.routing.destinations[0].destination_type == "DESTINATION_TYPE_EXTERNAL_FOUNDATION_MODEL"
-      && databricks_ai_gateway_model_service.gemini_4_hydrogen.config.routing.destinations[0].external_model_config.model_provider_service == "model-provider-services/adb_ixian_forge.models.gemini_enterprise"
-      && databricks_ai_gateway_model_service.gemini_4_hydrogen.config.routing.destinations[0].external_model_config.target.model == "gemini-4-hydrogen"
-    )
-    error_message = "The model service's one destination must be gemini-4-hydrogen through the Gemini Enterprise provider service."
-  }
-
-  assert {
-    condition     = databricks_ai_gateway_model_service.gemini_4_hydrogen.config.routing.fallback == null
-    error_message = "The model service must have no fallback: Smart Routing ignores it."
-  }
-}
-
-# Smart Routing fails at launch unless the Operator holds EXECUTE on every
-# candidate, and the model service runs as its owner against the provider
-# service.
-run "the_operator_holds_execute_on_both_services" {
-  command = plan
 
   module {
     source = "./modules/gemini"
@@ -146,20 +176,24 @@ run "the_operator_holds_execute_on_both_services" {
 
   assert {
     condition = (
-      databricks_grant.gemini_enterprise_execute.model_provider_service == "adb_ixian_forge.models.gemini_enterprise"
-      && databricks_grant.gemini_enterprise_execute.principal == "operator@example.com"
-      && databricks_grant.gemini_enterprise_execute.privileges == toset(["EXECUTE"])
+      databricks_grant.model_provider_service_execute.model_provider_service == "model-provider-services/adb_ixian_forge.models.gemini_enterprise" &&
+      databricks_grant.model_provider_service_execute.principal == "operator@example.com" &&
+      toset(databricks_grant.model_provider_service_execute.privileges) == toset(["EXECUTE"])
     )
-    error_message = "The Operator must hold EXECUTE, and only EXECUTE, on the Gemini Enterprise provider service."
+    error_message = "The Operator must hold EXECUTE, and only EXECUTE, on the gemini_enterprise model provider service."
   }
 
   assert {
-    condition = (
-      databricks_grant.gemini_4_hydrogen_execute.model_service == "adb_ixian_forge.models.gemini_4_hydrogen"
-      && databricks_grant.gemini_4_hydrogen_execute.principal == "operator@example.com"
-      && databricks_grant.gemini_4_hydrogen_execute.privileges == toset(["EXECUTE"])
-    )
-    error_message = "The Operator must hold EXECUTE, and only EXECUTE, on the Gemini model service."
+    condition     = toset(keys(databricks_grant.model_service_execute)) == toset(keys(databricks_ai_gateway_model_service.models))
+    error_message = "There must be one EXECUTE grant per model service."
+  }
+
+  assert {
+    condition = alltrue([
+      for grant in databricks_grant.model_service_execute :
+      grant.principal == "operator@example.com" && toset(grant.privileges) == toset(["EXECUTE"])
+    ])
+    error_message = "The Operator must hold EXECUTE, and only EXECUTE, on every model service."
   }
 }
 

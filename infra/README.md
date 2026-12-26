@@ -5,7 +5,7 @@
 | [bootstrap](bootstrap/) | `bootstrap.tfstate` | `rg-ixian-forge-tfstate` and the `stixianforgetfstate` state account |
 | [platform](platform/) | `platform.tfstate` | `rg-ixian-forge-eastus2`, the serverless-only `adb-ixian-forge` workspace, and the Microsoft Foundry resource with its model deployments and access connector |
 | [account](account/) | `account.tfstate` | The `np-full-access` network policy, account previews, the `sp-cloud-agents` service principal, the Unity Gateway budget and the `metastore-admins` group that owns the metastore |
-| [workspace](workspace/) | `workspace.tfstate` | Workspace settings (personal access tokens off, legacy access disabled), workspace previews, the agent schemas, the Foundry model provider service and model services, the Anthropic model provider service and model services, and the Gemini Enterprise model provider service and model service |
+| [workspace](workspace/) | `workspace.tfstate` | Workspace settings (personal access tokens off, legacy access disabled), workspace previews, the agent schemas, the Foundry model provider service and model services, the Anthropic model provider service and model services, and the Gemini Enterprise model provider service and model services |
 | [gcp](gcp/) | `gcp.tfstate` | The Google Cloud project that serves Gemini: its billing link, Vertex AI and the API key's service account |
 
 State lives in the `tfstate` container of `stixianforgetfstate`, in its own resource group, so tearing the platform down can never delete state. Each root's committed `backend "azurerm"` block names the full backend (ADR-0003). The account accepts no shared keys and no anonymous access: Terraform reaches it as the Operator through Entra ID (`use_azuread_auth = true`) with the Storage Blob Data Contributor role. No access key or SAS token ever goes in a backend block or any committed file.
@@ -167,7 +167,7 @@ Its code is grouped into child modules, all in one state:
 | [schemas](workspace/modules/schemas/) | Schemas in `adb_ixian_forge`: `observability` for Unified Tracing, `mcps` and `skills` for the Coding Agents' own MCP services and skills (both empty for now), and `models` for the Unity Gateway services in front of external model providers. |
 | [foundry](workspace/modules/foundry/) | The Unity Gateway side of Microsoft Foundry: the `ac-ixian-forge-foundry` service credential, the `microsoft_foundry` model provider service, one model service per Foundry model, and `EXECUTE` on all of them for the Operator. See [Microsoft Foundry](#microsoft-foundry). |
 | [anthropic](workspace/modules/anthropic/) | The `anthropic_subscription` model provider service, a model service for each of its models (`adb_ixian_forge.models.claude-opus-5-6`, `claude-sonnet-5-6` and `claude-haiku-5-5`), and `EXECUTE` on all of them for the Operator. The provider service relays each caller's own Claude subscription (Pro, Max, Team or Enterprise), so it stores no credential, and the subscription's limits apply. It serves only requests that carry a Claude login, such as `ug claude`, so not a service principal's. |
-| [gemini](workspace/modules/gemini/) | Gemini Enterprise (ADR-0007): the `gemini_enterprise` model provider service and the `gemini_4_hydrogen` model service on top of it, with `EXECUTE` on both for the Operator. See [Gemini Enterprise](#gemini-enterprise). |
+| [gemini](workspace/modules/gemini/) | Gemini Enterprise (ADR-0007): the `gemini_enterprise` model provider service, a model service for each Gemini 4 model (`adb_ixian_forge.models.gemini-4-argon`, `gemini-4-carbon`, `gemini-4-hydrogen` and `gemini-4-neon`), and `EXECUTE` on all of them for the Operator. See [Gemini Enterprise](#gemini-enterprise). |
 
 ```sh
 az login
@@ -316,14 +316,16 @@ To rotate the key, create a new one the same way, replace the secret's value wit
 
 `mise run workspace:plan` (which takes the project the same way `gcp:plan` does) and `mise run workspace:apply` then create:
 
-- `adb_ixian_forge.models.gemini_enterprise`, the model provider service. It calls the project's Vertex AI in the `global` region with the key from the secret, and exposes only `gemini-4-hydrogen`, with its native API type set to `anthropic/v1/messages`, which most likely has to change (below). It forwards no headers, query parameters or unmanaged paths.
-- `adb_ixian_forge.models.gemini_4_hydrogen`, the model service with that one model as its only destination, and no fallback.
-- `EXECUTE` for the Operator on both.
+- `adb_ixian_forge.models.gemini_enterprise`, the model provider service. It calls the project's Vertex AI in the `global` region with the key from the secret, and exposes only the four Gemini 4 models, with the native API type `gemini/v1/generateContent`. It forwards no headers, query parameters or unmanaged paths.
+- A model service for each: `adb_ixian_forge.models.gemini-4-argon`, `gemini-4-carbon`, `gemini-4-hydrogen` and `gemini-4-neon`, with exactly one destination and no fallback.
+- `EXECUTE` for the Operator on all of them.
+
+All four models answer in the project's `global` location when called directly as the Operator (checked 2026-12-26). That includes Carbon and Neon, which Google limits to verified enterprise customers. Gemini 4 Helium isn't available: Google returns a 404 for it.
 
 Three things are still unproven, and issue #17 records what the first apply finds:
 
-- **`region: global`.** Gemini 4 Hydrogen is served only from `global` and the `us` and `eu` multi-regions, never a single region such as `us-central1`. If `global` is refused, try `us` in [modules/gemini](workspace/modules/gemini/main.tf). Gemini 4 Carbon and Neon have the same locations and are for verified enterprise customers only, so they are no way around it.
-- **The native API type.** It was chosen for Claude Code, but Unity Gateway refuses Messages requests to the Foundry models (#16, ADR-0007), so Gemini most likely needs its own API type and an agent that speaks it.
+- **`region: global`.** The Databricks docs only give a single region as an example. If `global` is refused, try `us` in [modules/gemini](workspace/modules/gemini/main.tf), which serves the same models.
+- **The native API type.** The Databricks docs don't name one for Gemini. `gemini/v1/generateContent` is `ug`'s name for it.
 - **The key binding.** If the provider service is refused with a bound key, find out whether Vertex AI accepts an unbound key limited to `aiplatform.googleapis.com`, and record it in #17.
 
 The provider type can't be changed after creation, and an update can't switch between key and credential authentication.
