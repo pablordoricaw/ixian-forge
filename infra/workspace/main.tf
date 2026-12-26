@@ -43,3 +43,10 @@ module "foundry" {
   schema              = module.schemas.models
   operator            = data.databricks_current_user.operator.user_name
 }
+
+module "anthropic" {
+  source = "./modules/anthropic"
+
+  schema   = module.schemas.models
+  operator = data.databricks_current_user.operator.user_name
+}

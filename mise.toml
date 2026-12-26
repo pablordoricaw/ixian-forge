@@ -83,7 +83,7 @@ rm -f account.tfplan
 """
 
 [tasks."workspace:plan"]
-description = "Plan the workspace root (PATs off, legacy access disabled, workspace previews, agent schemas, Foundry model services) as the Operator"
+description = "Plan the workspace root (PATs off, legacy access disabled, workspace previews, agent schemas, Foundry and Anthropic model services) as the Operator"
 dir = "infra/workspace"
 run = """
 {{vars.export_arm_subscription}}

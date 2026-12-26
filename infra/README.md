@@ -5,7 +5,7 @@
 | [bootstrap](bootstrap/) | `bootstrap.tfstate` | `rg-ixian-forge-tfstate` and the `stixianforgetfstate` state account |
 | [platform](platform/) | `platform.tfstate` | `rg-ixian-forge-eastus2`, the serverless-only `adb-ixian-forge` workspace, and the Microsoft Foundry resource with its model deployments and access connector |
 | [account](account/) | `account.tfstate` | The `np-full-access` network policy, account previews, the `sp-cloud-agents` service principal, the Unity Gateway budget and the `metastore-admins` group that owns the metastore |
-| [workspace](workspace/) | `workspace.tfstate` | Workspace settings (personal access tokens off, legacy access disabled), workspace previews, the agent schemas, and the Foundry model provider service and model service |
+| [workspace](workspace/) | `workspace.tfstate` | Workspace settings (personal access tokens off, legacy access disabled), workspace previews, the agent schemas, the Foundry model provider service and model services, and the Anthropic model provider service and model services |
 
 State lives in the `tfstate` container of `stixianforgetfstate`, in its own resource group, so tearing the platform down can never delete state. Each root's committed `backend "azurerm"` block names the full backend (ADR-0003). The account accepts no shared keys and no anonymous access: Terraform reaches it as the Operator through Entra ID (`use_azuread_auth = true`) with the Storage Blob Data Contributor role. No access key or SAS token ever goes in a backend block or any committed file.
 
@@ -164,6 +164,7 @@ Its code is grouped into child modules, all in one state:
 | [previews](workspace/modules/previews/) | Workspace previews through the settings v2 API: Omnigent (`omnigents`) and Unity Gateway Managed Configuration (`unity_gateway_managed_config`, needed to publish the Coding Agent Configuration) are on. |
 | [schemas](workspace/modules/schemas/) | Schemas in `adb_ixian_forge`: `observability` for Unified Tracing, `mcps` and `skills` for the Coding Agents' own MCP services and skills (both empty for now), and `models` for the Unity Gateway services in front of external model providers. |
 | [foundry](workspace/modules/foundry/) | The Unity Gateway side of Microsoft Foundry: the `ac-ixian-forge-foundry` service credential, the `microsoft_foundry` model provider service, one model service per Foundry model, and `EXECUTE` on all of them for the Operator. See [Microsoft Foundry](#microsoft-foundry). |
+| [anthropic](workspace/modules/anthropic/) | The `anthropic_subscription` model provider service, a model service for each of its models (`adb_ixian_forge.models.claude-opus-5-6`, `claude-sonnet-5-6` and `claude-haiku-5-5`), and `EXECUTE` on all of them for the Operator. The provider service relays each caller's own Claude subscription (Pro, Max, Team or Enterprise), so it stores no credential, and the subscription's limits apply. It serves only requests that carry a Claude login, such as `ug claude`, so not a service principal's. |
 
 ```sh
 az login

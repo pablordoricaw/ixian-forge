@@ -54,14 +54,15 @@ UG_RESERVED_CODEX = {
     },
 }
 
-# Each agent's Smart Routing candidates. Claude Code speaks only the Anthropic
-# Messages API, which Unity Gateway won't translate to an OpenAI model behind a
-# model provider service (#16), so it keeps the system.ai Claude models. Codex
-# speaks the OpenAI Responses API and gets the external models, the model
-# services in adb_ixian_forge.models (ADR-0007).
+# Each agent's models, all model services in adb_ixian_forge.models (ADR-0007).
+# Claude Code speaks only the Anthropic Messages API, which Unity Gateway won't
+# translate to an OpenAI model behind a model provider service (#16), so it gets
+# Claude models, relayed through the caller's own subscription because
+# Databricks blocks the system.ai ones. Codex speaks the OpenAI Responses API
+# and gets the OpenAI models in Microsoft Foundry.
 CANDIDATE_PREFIX = {
-    CLAUDE_CODE: "system.ai.claude-",
-    CODEX: "adb_ixian_forge.models.",
+    CLAUDE_CODE: "adb_ixian_forge.models.claude-",
+    CODEX: "adb_ixian_forge.models.gpt-",
 }
 
 
@@ -116,11 +117,13 @@ class CodingAgentConfig(unittest.TestCase):
 
         json.loads(CONFIG.read_text(), object_pairs_hook=no_duplicates)
 
-    def test_every_agent_has_smart_routing_and_tracing_on(self):
+    def test_every_agent_has_smart_routing_off_and_tracing_on(self):
+        # Smart Routing can't work yet: Databricks blocks the model that makes
+        # its routing decisions, system.ai.openjev-qwen35-4b (#16).
         config = load()
         for name in CANDIDATE_PREFIX:
             with self.subTest(agent=name):
-                self.assertEqual(agent(config, name)["smart_routing"], {"enabled": True})
+                self.assertEqual(agent(config, name)["smart_routing"], {"enabled": False})
                 self.assertEqual(agent(config, name)["tracing"], {"enabled": True})
 
     def test_every_agent_has_exactly_one_model_source(self):
@@ -143,6 +146,17 @@ class CodingAgentConfig(unittest.TestCase):
                     self.assertTrue(source.startswith(prefix))
                     self.assertNotIn("*", source)
                     self.assertEqual(len(source.split(".")), 3)
+
+    def test_the_claude_models_are_claude_code_candidates(self):
+        # The model services in infra/workspace/modules/anthropic.
+        self.assertEqual(
+            claude_code(load())["models"]["sources"],
+            [
+                "adb_ixian_forge.models.claude-opus-5-6",
+                "adb_ixian_forge.models.claude-sonnet-5-6",
+                "adb_ixian_forge.models.claude-haiku-5-5",
+            ],
+        )
 
     def test_the_foundry_models_are_codex_candidates(self):
         # issue #16: gpt-6.1-sol, gpt-6-astra and gpt-6-luna in Microsoft
