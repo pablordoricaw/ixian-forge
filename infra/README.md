@@ -206,16 +206,16 @@ Only the table's owner can query it until `SELECT` is granted. Databricks doesn'
 
 ### Microsoft Foundry
 
-Microsoft Foundry is the first external model provider (ADR-0007): OpenAI `gpt-6.1-sol` (`2026-09-29`), `gpt-6-astra` (`2026-09-03`) and `gpt-6-luna` (`2026-09-22`), each a Smart Routing candidate for Codex. They aren't Claude Code's: Unity Gateway won't translate Claude Code's Anthropic Messages requests to them (#16, ADR-0007). The `gpt-6.2` models aren't offered in East US 2 yet (checked 2026-12-12), so these are the newest that are. It spans two roots, and nothing in it is an API key:
+Microsoft Foundry is the first external model provider (ADR-0007): OpenAI `gpt-6.1-sol` (`2026-09-29`), `gpt-6-astra` (`2026-09-03`) and `gpt-6-luna` (`2026-09-22`), for Codex. They aren't Claude Code's: Unity Gateway won't translate Claude Code's Anthropic Messages requests to them (#16, ADR-0007). The `gpt-6.2` models aren't offered in East US 2 yet (checked 2026-12-12), so these are the newest that are. It spans two roots, and nothing in it is an API key:
 
 | Root | What it holds |
 | --- | --- |
 | platform | `aif-ixian-forge`, a Foundry (`AIServices`) resource with key auth off, and a deployment for each model, named after it (GlobalStandard, 250K tokens a minute each, which is the subscription's whole quota, no automatic version upgrades). `ac-ixian-forge-foundry`, a Databricks access connector whose system-assigned managed identity holds Cognitive Services OpenAI User on the Foundry resource. |
-| workspace | The Unity Catalog service credential `ac-ixian-forge-foundry` (that managed identity). The model provider service `adb_ixian_forge.models.microsoft_foundry`, which authenticates with the service credential and exposes only those three deployments. A model service for each, `adb_ixian_forge.models.gpt-6-1-sol`, `gpt-6-astra` and `gpt-6-luna` (periods aren't allowed in the id), with exactly one destination and no fallback, because Smart Routing ignores fallbacks. The Operator holds `EXECUTE` on all of them, and `USE CATALOG` and `USE SCHEMA` on their parents: Unity Gateway doesn't count the `USE CATALOG` the workspace-local `_workspace_users_` group holds. |
+| workspace | The Unity Catalog service credential `ac-ixian-forge-foundry` (that managed identity). The model provider service `adb_ixian_forge.models.microsoft_foundry`, which authenticates with the service credential and exposes only those three deployments. A model service for each, `adb_ixian_forge.models.gpt-6-1-sol`, `gpt-6-astra` and `gpt-6-luna` (periods aren't allowed in the id), with exactly one destination and no fallback, because Smart Routing, off for now, ignores fallbacks. The Operator holds `EXECUTE` on all of them, and `USE CATALOG` and `USE SCHEMA` on their parents: Unity Gateway doesn't count the `USE CATALOG` the workspace-local `_workspace_users_` group holds. |
 
 The Foundry resource goes through `azapi`, like the workspace: `azurerm_cognitive_account` reads both access keys into state even with key auth off. With `disableLocalAuth` the keys can't call the models, and `azapi` stores nothing from the response, so no key is in state. A model provider service can't switch between credential and key auth after it is created.
 
-Apply the platform root, then the workspace root, then publish the Coding Agent Configuration: `agents:publish` refuses a candidate the Operator lacks `EXECUTE` on.
+Apply the platform root, then the workspace root, then publish the Coding Agent Configuration: `agents:publish` refuses a model the Operator lacks `EXECUTE` on.
 
 ```sh
 mise run platform:plan && mise run platform:apply
@@ -227,7 +227,7 @@ Foundry tokens are billed by Azure, not Databricks, and ADR-0007 notes the `unit
 
 #### The live test
 
-Check these in order after the applies, and record the results in issue #16. The first was checked on 2026-12-12: every model service lists `codex/v1/responses` and `openai/v1/responses` but not `anthropic/v1/messages`, and a Messages request is refused. That is why the models are Codex's.
+Check these in order after changing the Foundry models. For #16, the models answered and their traces landed. The first was checked on 2026-12-12: every model service lists `codex/v1/responses` and `openai/v1/responses` but not `anthropic/v1/messages`, and a Messages request is refused. That is why the models are Codex's.
 
 1. **Does Unity Gateway serve the models over the Codex Responses API?** Each model service lists what it serves:
 
@@ -246,11 +246,9 @@ Check these in order after the applies, and record the results in issue #16. The
    ```
 
    A privilege error means a grant is missing: the caller needs `EXECUTE` on the model service, `USE SCHEMA` on `adb_ixian_forge.models` and `USE CATALOG` on `adb_ixian_forge`. A 404 from Foundry means the `base_url` is wrong: the module uses the resource's Foundry endpoint with no path, `https://aif-ixian-forge.services.ai.azure.com`, and all three models answer through it (checked on 2026-12-24). With `https://aif-ixian-forge.openai.azure.com/openai/v1`, every request got a 404 "Resource not found". Changing the `base_url` is an update, not a replacement. A wrong deployment name gives `DeploymentNotFound` instead.
-3. **Routing and traces.** Launch `ug codex` (Codex CLI 0.171.0 or later) and give it work that spawns subagents. Find a subagent request that went to one of the Foundry model services in `system.ai_gateway.usage` (provider-service traffic is logged there, but the docs don't say which `service_type` a request through a model service gets, so don't filter on it), then look for the same task in `adb_ixian_forge.observability.unity_gateway_otel_spans`.
+3. **Traces.** Launch `ug codex` (Codex CLI 0.171.0 or later) and send it a prompt. Find the request in `system.ai_gateway.usage` (provider-service traffic is logged there, but the docs don't say which `service_type` a request through a model service gets, so don't filter on it), then look for it in `adb_ixian_forge.observability.unity_gateway_otel_spans`.
 
-   Smart Routing routes subagent tasks only, never the first prompt. A test needs several subagent tasks.
-
-If all three hold, move ADR-0007 to `accepted`. If the models can't serve the Responses API, or Codex's Smart Routing never routes a subagent task to one, revisit ADR-0007 and open a ticket to evaluate Databricks on AWS. Missing traces alone don't block ADR-0007: record them in #16 and follow up separately.
+Smart Routing isn't part of the test. Databricks blocks `system.ai.openjev-qwen35-4b`, the model that makes its routing decisions, so it is off for both agents (ADR-0007, #16).
 
 ### The Databricks Sandbox preview
 
