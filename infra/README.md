@@ -325,7 +325,7 @@ The live test (#17, 2026-12-26) found:
 - **Streaming clients need query parameters forwarded.** Pi asks for server-sent events with `?alt=sse`. With `forward_query_parameters` off, Google streams a JSON array instead and Pi fails with "Incomplete JSON segment at the end". The setting is all or none, so every query parameter a caller sends reaches Google.
 - **Tool use works through the gateway.** With direct streaming requests, all four models called a tool and used its result.
 - **Pi can use them.** With Pi 1.11.0, all four models read a file with Pi's `read` tool and answered from it. Editing files, running commands and long sessions weren't tried.
-- **Codex can't use them, and Claude Code wasn't tried.** Each model service serves `gemini/v1/generateContent`, `gemini/v1/streamGenerateContent` and `mlflow/v1/chat/completions`. A Codex Responses request is refused ("Unsupported combination of api_type=openai/v1/responses and native_api_types=[gemini/v1/generateContent]"), and `anthropic/v1/messages` isn't served either.
+- **Codex and Claude Code can't use them.** Each model service serves `gemini/v1/generateContent`, `gemini/v1/streamGenerateContent` and `mlflow/v1/chat/completions`. A Codex Responses request is refused ("Unsupported combination of api_type=openai/v1/responses and native_api_types=[gemini/v1/generateContent]"), and so is a Claude Code Messages request, with `api_type=anthropic/v1/messages`.
 
 The provider type can't be changed after creation, and an update can't switch between key and credential authentication.
 
