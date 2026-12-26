@@ -9,10 +9,12 @@ locals {
   models = ["gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"]
 }
 
-# The model provider service. From an Azure workspace it takes only an API key:
-# service credentials need a GCP-hosted workspace. The Operator creates the key
-# by hand as a Unity Catalog secret and this only names it, so the key stays out
-# of Terraform state (infra/README.md, "Gemini Enterprise").
+# The model provider service. From an Azure workspace it can't use a service
+# credential, which needs a GCP-hosted workspace. Its api_key field takes a
+# Google service account JSON key: with an API key, every request fails (#17).
+# The Operator stores the key by hand as a Unity Catalog secret and this only
+# names it, so the key stays out of Terraform state (infra/README.md, "Gemini
+# Enterprise").
 #
 # All of the models are served from the global endpoint and the us and eu
 # multi-regions; Hydrogen, Carbon and Neon have no single region such as

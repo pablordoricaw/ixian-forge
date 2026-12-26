@@ -40,10 +40,9 @@ run "vertex_ai_and_what_the_key_needs_are_enabled" {
   assert {
     condition = toset([for s in google_project_service.this : s.service]) == toset([
       "aiplatform.googleapis.com",
-      "apikeys.googleapis.com",
       "iam.googleapis.com",
     ])
-    error_message = "The project enables Vertex AI, API keys and IAM, and nothing else. No Google Cloud budget: budgets live in Unity Gateway (#18)."
+    error_message = "The project enables Vertex AI and IAM, and nothing else. No Google Cloud budget: budgets live in Unity Gateway (#18)."
   }
 
   assert {
@@ -58,7 +57,7 @@ run "vertex_ai_and_what_the_key_needs_are_enabled" {
   }
 }
 
-# ADR-0007: Terraform never creates the API key, so it never lands in state. It
+# ADR-0007: Terraform never creates the service account key, so it never lands in state. It
 # limits what the key can call instead: the key is bound by hand to this
 # service account, which may only call Gemini.
 run "the_keys_service_account_may_only_call_models" {
@@ -75,7 +74,7 @@ run "the_keys_service_account_may_only_call_models" {
 
   assert {
     condition     = google_service_account.unity_gateway.account_id == "sa-unity-gateway"
-    error_message = "The service account the API key is bound to is sa-unity-gateway."
+    error_message = "The service account Unity Gateway calls Vertex AI as is sa-unity-gateway."
   }
 
   assert {

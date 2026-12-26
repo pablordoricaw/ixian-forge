@@ -4,6 +4,6 @@ output "project_id" {
 }
 
 output "unity_gateway_service_account" {
-  description = "The service account the Operator binds the API key to (infra/README.md)."
+  description = "The service account the Operator creates the JSON key for (infra/README.md)."
   value       = google_service_account.unity_gateway.email
 }

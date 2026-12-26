@@ -42,7 +42,7 @@ run "gemini_comes_from_the_operators_google_cloud_project" {
 # ADR-0007: the key never goes in a committed file or in Terraform state. It is
 # created by hand as a Unity Catalog secret, and the provider service only
 # names it.
-run "the_api_key_is_only_a_reference_to_a_unity_catalog_secret" {
+run "the_key_is_only_a_reference_to_a_unity_catalog_secret" {
   command = plan
 
   module {
@@ -51,12 +51,12 @@ run "the_api_key_is_only_a_reference_to_a_unity_catalog_secret" {
 
   assert {
     condition     = databricks_ai_gateway_model_provider_service.gemini.config.gemini_enterprise.direct.api_key.secret_reference.name == "secrets/adb_ixian_forge.models.gemini_enterprise_api_key"
-    error_message = "The API key must come from the adb_ixian_forge.models.gemini_enterprise_api_key secret."
+    error_message = "The service account key must come from the adb_ixian_forge.models.gemini_enterprise_api_key secret."
   }
 
   assert {
     condition     = databricks_ai_gateway_model_provider_service.gemini.config.gemini_enterprise.direct.service_credential == null
-    error_message = "Service credentials work only on GCP-hosted workspaces: from Azure the provider service takes an API key."
+    error_message = "Service credentials work only on GCP-hosted workspaces: from Azure the provider service takes a service account key."
   }
 }
 

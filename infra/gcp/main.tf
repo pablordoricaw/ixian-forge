@@ -25,7 +25,6 @@ resource "google_project" "gemini" {
 resource "google_project_service" "this" {
   for_each = toset([
     "aiplatform.googleapis.com", # Vertex AI, which serves Gemini
-    "apikeys.googleapis.com",    # the API key the Operator creates by hand
     "iam.googleapis.com",        # the key's service account and its role
   ])
 
@@ -35,7 +34,7 @@ resource "google_project_service" "this" {
   disable_on_destroy = false
 }
 
-# ADR-0007 keeps the API key out of Terraform state, so Terraform never creates
+# ADR-0007 keeps the service account key out of Terraform state, so Terraform never creates
 # it. It limits what the key can do instead: the Operator binds the key to this
 # service account when creating it (infra/README.md), and the account may only
 # call models.
@@ -43,7 +42,7 @@ resource "google_service_account" "unity_gateway" {
   project      = google_project.gemini.project_id
   account_id   = "sa-unity-gateway"
   display_name = "Unity Gateway"
-  description  = "The Gemini Enterprise model provider service in adb-ixian-forge calls Vertex AI as this account, through an API key bound to it."
+  description  = "The Gemini Enterprise model provider service in adb-ixian-forge calls Vertex AI as this account, with a JSON key the Operator creates by hand."
 
   depends_on = [google_project_service.this]
 }
