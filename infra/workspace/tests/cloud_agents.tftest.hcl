@@ -84,11 +84,12 @@ run "cloud_agents_hold_exactly_these_grants" {
       "adb_ixian_forge"                                   = tolist(["USE_CATALOG"])
       "adb_ixian_forge.models"                            = tolist(["USE_SCHEMA"])
       "adb_ixian_forge.agent_secrets"                     = tolist(["USE_SCHEMA"])
+      "adb_ixian_forge.agent_secrets.github_credential"   = tolist(["READ_SECRET"])
       "model-services/adb_ixian_forge.models.gpt-6-1-sol" = tolist(["EXECUTE"])
       "model-services/adb_ixian_forge.models.gpt-6-astra" = tolist(["EXECUTE"])
       "model-services/adb_ixian_forge.models.gpt-6-luna"  = tolist(["EXECUTE"])
     }
-    error_message = "sp-cloud-agents must hold USE_CATALOG on the catalog, USE_SCHEMA on models and agent_secrets, EXECUTE on the three GPT model services, and nothing else."
+    error_message = "sp-cloud-agents must hold USE_CATALOG on the catalog, USE_SCHEMA on models and agent_secrets, READ_SECRET on github_credential, EXECUTE on the three GPT model services, and nothing else."
   }
 }
 

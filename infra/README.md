@@ -20,7 +20,7 @@ A fresh setup comes up in this order. Each step needs the one before it.
 2. [Platform root](#the-platform-root): the workspace, which also creates the Databricks account.
 3. [Databricks account admin](#databricks-account-admin): manual, done once, after the Operator has signed in to the workspace. The Operator becomes account admin and gets a CLI account profile.
 4. [Account root](#the-account-root): account-level configuration, as the Operator through the account API.
-5. [Gemini Enterprise](#gemini-enterprise): the gcp root, then only the schemas from the workspace root, then the service account key, made by hand. The workspace root needs the project ID and the key.
+5. [Gemini Enterprise](#gemini-enterprise): the gcp root, then only the schemas from the workspace root, then the service account key, made by hand. The workspace root needs the project ID and the key. It also needs the [Cloud Agents' GitHub token](#store-a-secret-for-cloud-agents), stored once the schemas exist.
 6. [Workspace root](#the-workspace-root): workspace settings, previews, the SQL warehouse, the model services and the [Cloud Agents' access](#what-cloud-agents-may-use), as the Operator through the workspace API.
 7. [Unified Tracing](#unified-tracing) and the [usage dashboard](#usage-dashboard): manual, done once, after the workspace root has created the `observability` schema and the warehouse.
 8. The Coding Agent Configuration and the Local Hosts: [agents/README.md](../agents/README.md).
@@ -152,7 +152,7 @@ To lift a block before the month ends, raise the $1000 threshold in [modules/bud
 
 ## The workspace root
 
-The workspace root configures `adb-ixian-forge` as the Operator, who is workspace admin. It finds the Foundry access connector by name in Azure, so it fails if the platform root hasn't run. It finds `sp-cloud-agents` by name, so it fails if the account root hasn't run. It runs as the identity and subscription `az login` selected, like the Azure roots. It takes the Google Cloud project from `gcloud config get-value project`, and its Gemini services need the [service account key](#the-service-account-key) in place first. It also needs the workspace profile in `~/.databrickscfg` on the Local Host it runs from. The provider takes the workspace URL from that profile, so it isn't committed. The profile signs in with Databricks OAuth through Entra ID, never with a personal access token. Create it once while logged in to the workspace in the browser:
+The workspace root configures `adb-ixian-forge` as the Operator, who is workspace admin. It finds the Foundry access connector by name in Azure, so it fails if the platform root hasn't run. It finds `sp-cloud-agents` by name, so it fails if the account root hasn't run. It runs as the identity and subscription `az login` selected, like the Azure roots. It takes the Google Cloud project from `gcloud config get-value project`, and its Gemini services need the [service account key](#the-service-account-key) in place first. Its grants need the [Cloud Agents' GitHub token](#store-a-secret-for-cloud-agents) in place first. It also needs the workspace profile in `~/.databrickscfg` on the Local Host it runs from. The provider takes the workspace URL from that profile, so it isn't committed. The profile signs in with Databricks OAuth through Entra ID, never with a personal access token. Create it once while logged in to the workspace in the browser:
 
 ```sh
 databricks auth login --host "$(terraform -chdir=infra/platform output -raw workspace_url)" --profile adb-ixian-forge
@@ -374,7 +374,7 @@ Cloud Agents run as `sp-cloud-agents`, with only the access they need (ADR-0002)
 | `adb_ixian_forge.models` | `USE SCHEMA` |
 | `adb_ixian_forge.models.gpt-6-1-sol`, `gpt-6-astra` and `gpt-6-luna` | `EXECUTE` |
 | `adb_ixian_forge.agent_secrets` | `USE SCHEMA` |
-| Each secret in `agent_secrets`, once it exists | `READ SECRET` ([added with the secret](#store-a-secret-for-cloud-agents)) |
+| `adb_ixian_forge.agent_secrets.github_credential` | `READ SECRET` ([store it first](#store-a-secret-for-cloud-agents)) |
 
 Workspace access is what lets `sp-cloud-agents` use Omnigent. The account root assigns the principal to the workspace, but that gives it no entitlement. Both smaller steps failed live (checked 2026-12-27):
 
@@ -385,9 +385,9 @@ Workspace access is what lets `sp-cloud-agents` use Omnigent. The account root a
 
 Terraform owns all of the principal's entitlements, so the next apply undoes one added by hand.
 
-The `agent_secrets` schema starts empty, and Terraform grants no secret in it yet. `READ SECRET` has to go on each secret: Databricks refused it on the schema with "Privilege READ SECRET is not applicable to this entity", though the metastore is on the current privilege model, 1.0 (checked 2026-12-27). The [Databricks docs](https://learn.microsoft.com/en-us/azure/databricks/data-governance/unity-catalog/manage-privileges/privileges) say a schema grant works.
+The `agent_secrets` schema starts empty. `READ SECRET` has to go on each secret: Databricks refused it on the schema with "Privilege READ SECRET is not applicable to this entity", though the metastore is on the current privilege model, 1.0 (checked 2026-12-27). The [Databricks docs](https://learn.microsoft.com/en-us/azure/databricks/data-governance/unity-catalog/manage-privileges/privileges) say a schema grant works.
 
-Put only secrets meant for Cloud Agents in `agent_secrets`. The Gemini key stays in `models`, where they have no `READ SECRET`. Secret values are never in Terraform, which would keep them in state: the Operator stores them by hand.
+Put only secrets meant for Cloud Agents in `agent_secrets`. The Gemini key stays in `models`, where they have no `READ SECRET`. Secret values are never in Terraform, which would keep them in state: the Operator stores them.
 
 Plan and apply from the repo root:
 
@@ -399,47 +399,40 @@ mise run workspace:apply
 
 #### Store a secret for Cloud Agents
 
-No lasting credential is stored yet (#10). `READ SECRET` on a single secret does work here: it was granted by hand on a test secret, and an agent signed in as `sp-cloud-agents` then read it (2026-12-27). The Terraform grant below hasn't been applied yet.
-
-The first secret will be the agents' GitHub credential. Store it by hand before adding its grant, because a grant on a missing secret fails. The [Modal Sandbox Host](../agents/modal-sandbox-host/README.md) looks for it under this name. `read` keeps the value off the screen and out of the shell history:
+The one secret Terraform grants is the agents' GitHub token, `adb_ixian_forge.agent_secrets.github_credential`. The [Modal Sandbox Host](../agents/modal-sandbox-host/README.md) looks for it under this name. One command stores it, and never shows the value:
 
 ```sh
-read -rs token   # paste the credential, then press Enter
-printf '%s' "$token" \
-  | jq -Rs '{name: "github_credential", catalog_name: "adb_ixian_forge", schema_name: "agent_secrets", value: .,
-    comment: "GitHub credential for Cloud Agents."}' \
-  | databricks secrets-uc create-secret --json @/dev/stdin -p adb-ixian-forge
-unset token
+mise run agents:sandbox:github-token
 ```
 
-Then add its grant to [modules/cloud_agents/main.tf](workspace/modules/cloud_agents/main.tf):
+It opens GitHub's form for a fine-grained token, asks for the token, checks it with GitHub and stores it. [What it does and its options](../agents/modal-sandbox-host/README.md#the-github-token) are in the runbook.
 
-```hcl
-resource "databricks_grant" "github_credential_read" {
-  secret     = "${var.agent_secrets_schema}.github_credential"
-  principal  = data.databricks_service_principal.cloud_agents.application_id
-  privileges = ["READ_SECRET"]
-}
+**The first time**, run the command before the plan, because a grant on a missing secret fails:
+
+```sh
+mise run agents:sandbox:github-token
+mise run workspace:plan     # should add databricks_grant.github_credential_read
+mise run workspace:apply
 ```
 
-Add `databricks_grant.github_credential_read` to the list in the module's `outputs.tf`, and this line to the expected grants in `tests/cloud_agents.tftest.hcl`:
+**To renew the token**, run only the command. It updates the secret in place, so the grant stays. Deleting the secret and creating it again would lose the grant.
 
-```hcl
-"adb_ixian_forge.agent_secrets.github_credential" = tolist(["READ_SECRET"])
-```
+On a fresh setup, store it after creating the schemas and before the full apply, like [the Gemini key](#the-service-account-key).
 
-`tests/test_cloud_agents_grants.py` fails if a grant is missing from that output. Then plan and apply. From then on, a fresh setup must store the secret after creating the schemas and before the full apply, like [the Gemini key](#the-service-account-key).
+`READ SECRET` on a single secret works here: it was granted by hand on a test secret, and an agent signed in as `sp-cloud-agents` then read it (2026-12-27). The command and this grant haven't been run live yet.
+
+For another secret, add a `databricks_grant` like it to [modules/cloud_agents/main.tf](workspace/modules/cloud_agents/main.tf), list it in the module's `outputs.tf`, and add it to the expected grants in `tests/cloud_agents.tftest.hcl`. `tests/test_cloud_agents_grants.py` fails if a grant is missing from that output.
 
 #### Check the access
 
-This only reads. Each line should show the privileges in the table and nothing more. Once a secret is stored, add it to the list as `secret/adb_ixian_forge.agent_secrets.<name>`:
+This only reads. Each line should show the privileges in the table and nothing more:
 
 ```sh
 sp="$(databricks service-principals list -p adb-ixian-forge \
   --filter 'displayName eq "sp-cloud-agents"' -o json | jq -r '.[0].applicationId')"
 for object in catalog/adb_ixian_forge schema/adb_ixian_forge.models schema/adb_ixian_forge.agent_secrets \
   model_service/adb_ixian_forge.models.gpt-6-1-sol model_service/adb_ixian_forge.models.gpt-6-astra \
-  model_service/adb_ixian_forge.models.gpt-6-luna; do
+  model_service/adb_ixian_forge.models.gpt-6-luna secret/adb_ixian_forge.agent_secrets.github_credential; do
   databricks api get "/api/2.1/unity-catalog/permissions/$object" -p adb-ixian-forge \
     | jq -c --arg object "$object" --arg sp "$sp" \
       '{($object): [.privilege_assignments[]? | select(.principal == $sp) | .privileges[]]}'

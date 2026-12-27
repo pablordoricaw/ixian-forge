@@ -52,13 +52,21 @@ resource "databricks_grant" "model_service_execute" {
   privileges    = ["EXECUTE"]
 }
 
-# Reading a secret also needs READ_SECRET, which isn't granted here yet because
-# no lasting secret exists. It has to go on each secret: Databricks refused it on
-# this schema with "Privilege READ SECRET is not applicable to this entity"
-# (2026-12-27), though its docs allow that. infra/README.md has the grant to add
-# here once a secret is stored.
+# Reading a secret also needs READ_SECRET, which has to go on each secret:
+# Databricks refused it on this schema with "Privilege READ SECRET is not
+# applicable to this entity" (2026-12-27), though its docs allow that.
 resource "databricks_grant" "agent_secrets_use" {
   schema     = var.agent_secrets_schema
   principal  = data.databricks_service_principal.cloud_agents.application_id
   privileges = ["USE_SCHEMA"]
+}
+
+# The agents' GitHub token. The Operator stores it with
+# `mise run agents:sandbox:github-token`, because Terraform would keep the value
+# in state. It must exist before the apply: a grant on a missing secret fails.
+# Renewing the token updates the secret in place, so this grant stays.
+resource "databricks_grant" "github_credential_read" {
+  secret     = "${var.agent_secrets_schema}.github_credential"
+  principal  = data.databricks_service_principal.cloud_agents.application_id
+  privileges = ["READ_SECRET"]
 }

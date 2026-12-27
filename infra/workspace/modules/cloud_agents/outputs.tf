@@ -6,6 +6,7 @@ output "grants" {
         databricks_grant.catalog_use,
         databricks_grant.models_use,
         databricks_grant.agent_secrets_use,
+        databricks_grant.github_credential_read,
       ],
       values(databricks_grant.model_service_execute),
       ) : {
