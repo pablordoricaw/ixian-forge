@@ -3,7 +3,7 @@
     sandbox_host.py run        the sandbox's main process
     sandbox_host.py token      print a Databricks token, for the ug wrapper
     sandbox_host.py status     is the Host online, and who owns it?
-    sandbox_host.py session    create the standing Codex session and share it
+    sandbox_host.py session    share the standing Codex session, creating it if there is none
     sandbox_host.py sessions   list the sessions on this Host
     sandbox_host.py delete-session ID
 
@@ -22,12 +22,15 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlencode
 
 PROFILE = "sp-cloud-agents"
+TASK = "mise run agents:sandbox:"  # on the Operator's machine
 SERVER_PATH = "/api/2.0/omnigent"
 WORKSPACE = "/root/work"
 EDITOR = 2  # Omnigent's levels: 1 read, 2 edit, 3 manage
 UG_CONFIGURE_TIMEOUT_S = 300
+PAGE_SIZE = 1000  # the most Omnigent 0.27.0 allows
 
 # What a Local Host has in ~/.omnigent/config.yaml for Codex (agents/write_omnigent_config.py).
 CODEX_APP_SERVER = {"command": "ug", "args": ["codex", "--skip-preflight"]}
@@ -46,23 +49,19 @@ def write_private(path, text):
         file.write(text)
 
 
-def require_credential(name, value):
+def require_secret(value):
     """Refuse a value that would break the profile: parsers quote the broken line in their errors."""
     if not re.fullmatch(r"[A-Za-z0-9._~+/=-]+", value):
-        raise SandboxHostError(f"{name} has characters no token or secret has. Store it again.")
+        raise SandboxHostError(f"DATABRICKS_CLIENT_SECRET has characters no secret has. Renew it: {TASK}secret")
     return value
 
 
 def without_credentials(text):
     """Error text that is safe to log: a server's error can repeat what we sent it."""
-    home = Path.home()
     profile = configparser.ConfigParser(interpolation=None)
-    profile.read(home / ".databrickscfg")
-    credentials = [profile.get(PROFILE, "client_secret", fallback="")]
-    with contextlib.suppress(OSError):
-        credentials.append((home / ".cloud-agent" / "modal-identity-token").read_text())
-    for credential in filter(None, credentials):
-        text = text.replace(credential, "***")
+    profile.read(Path.home() / ".databrickscfg")
+    if secret := profile.get(PROFILE, "client_secret", fallback=""):
+        text = text.replace(secret, "***")
     return re.sub(r"(github_pat_|gh[pousr]_)[A-Za-z0-9_]+", r"\1***", text)
 
 
@@ -75,29 +74,15 @@ def write_profile(env, home):
     ]
     if missing:
         raise SandboxHostError(f"{', '.join(missing)} not set. Start the sandbox with launch.py.")
+    if not env.get("DATABRICKS_CLIENT_SECRET"):
+        raise SandboxHostError("The Modal Secret has no DATABRICKS_CLIENT_SECRET.")
     host, client_id = env["DATABRICKS_HOST"].rstrip("/"), env["DATABRICKS_CLIENT_ID"]
-    section = {"host": host, "client_id": client_id}
-
-    sign_in = env.get("SANDBOX_SIGN_IN")
-    if sign_in == "federation":
-        if not env.get("MODAL_IDENTITY_TOKEN"):
-            raise SandboxHostError("Modal gave this sandbox no identity token (MODAL_IDENTITY_TOKEN).")
-        # Modal doesn't renew a sandbox's token, but it lasts 48 hours and a sandbox at most 24.
-        token_file = home / ".cloud-agent" / "modal-identity-token"
-        write_private(token_file, require_credential("MODAL_IDENTITY_TOKEN", env["MODAL_IDENTITY_TOKEN"]))
-        section |= {
-            "auth_type": "file-oidc",
-            "oidc_token_filepath": str(token_file),  # databricks-sdk's name for it
-            "databricks_id_token_filepath": str(token_file),  # the CLI's
-        }
-    elif sign_in == "secret":
-        if not env.get("DATABRICKS_CLIENT_SECRET"):
-            raise SandboxHostError("The Modal Secret has no DATABRICKS_CLIENT_SECRET.")
-        secret = require_credential("DATABRICKS_CLIENT_SECRET", env["DATABRICKS_CLIENT_SECRET"])
-        section |= {"auth_type": "oauth-m2m", "client_secret": secret}
-    else:
-        raise SandboxHostError(f"SANDBOX_SIGN_IN is {sign_in!r}, not federation or secret.")
-
+    section = {
+        "host": host,
+        "client_id": client_id,
+        "auth_type": "oauth-m2m",
+        "client_secret": require_secret(env["DATABRICKS_CLIENT_SECRET"]),
+    }
     lines = [f"[{PROFILE}]", *(f"{key} = {value}" for key, value in section.items())]
     write_private(home / ".databrickscfg", "\n".join(lines) + "\n")
     return host, client_id
@@ -106,6 +91,11 @@ def write_profile(env, home):
 def github_secret_file(home):
     """Holds the name of the Unity Catalog secret with the GitHub token, never the token."""
     return home / ".cloud-agent" / "github-secret-name"
+
+
+def host_started():
+    """A file that is there once this sandbox's setup is done and its Host starts."""
+    return Path.home() / ".cloud-agent" / "host-started"
 
 
 def write_omnigent_config(home, host, host_id, host_name):
@@ -123,9 +113,7 @@ def write_omnigent_config(home, host, host_id, host_name):
 def clean_environment(env):
     """The environment without credentials, so that only the profile can decide who we are."""
     kept = {
-        key: value
-        for key, value in env.items()
-        if not key.startswith(("DATABRICKS_", "MODAL_IDENTITY_TOKEN", "OMNIGENT_HOST_", "SANDBOX_"))
+        key: value for key, value in env.items() if not key.startswith(("DATABRICKS_", "OMNIGENT_HOST_", "SANDBOX_"))
     }
     return {**kept, "DATABRICKS_CONFIG_PROFILE": PROFILE}
 
@@ -187,10 +175,11 @@ def run():
         # The Host's ownership can be checked without any model, so carry on.
         print(
             "warning: `ug configure` failed, so Codex sessions won't work. "
-            "Are the model grants from #10 applied?",
+            "Are the model grants applied (infra/README.md)?",
             file=sys.stderr,
             flush=True,
         )
+    write_private(host_started(), "")
     command = ["omni", "host", "--server", f"{host}{SERVER_PATH}", "--no-open", "--non-interactive"]
     os.execvpe(command[0], command, env)
 
@@ -229,6 +218,9 @@ def client_id_of_profile(home):
 def host_status():
     """Raise unless the Host is online and owned by the service principal."""
     _, host_id = read_setup(Path.home())
+    # Just after a replacement, the server can still call the old sandbox's Host online.
+    if not host_started().exists():
+        raise SandboxHostError("the Host is still being set up.")
     require_service_principal(client_id_of_profile(Path.home()))
     me = databricks("api", "get", f"{SERVER_PATH}/v1/me").get("user_id")
     # Omnigent answers 403 here for anyone but the owner.
@@ -245,15 +237,12 @@ def status():
     print("Host online. Owner: sp-cloud-agents.")
 
 
-def session_record():
-    return Path.home() / ".cloud-agent" / "session-id"
-
-
 @contextlib.contextmanager
 def session_lock():
-    """Let one command at a time create or delete sessions."""
-    session_record().parent.mkdir(parents=True, exist_ok=True)
-    with open(session_record().with_name("session.lock"), "w") as file:
+    """Let one command at a time create or delete sessions, so that two can't both create one."""
+    path = Path.home() / ".cloud-agent" / "session.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as file:
         try:
             fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
@@ -261,30 +250,80 @@ def session_lock():
         yield
 
 
-def session(operator, title, model):
-    """Create the standing session once, then make sure the Operator can edit it."""
-    host_id = host_status()
+def host_sessions(host_id):
+    """Every session on this Host, archived and sub-agents' ones too.
+
+    The server can't filter by Host, so this reads all of sp-cloud-agents' sessions, page
+    by page. A replacement sandbox has the same Host ID, so it sees the old sessions.
+    """
+    query = {"visibility": "mine", "kind": "any", "include_archived": "true", "limit": PAGE_SIZE}
+    found, cursors = [], set()
+    while True:
+        page = databricks("api", "get", f"{SERVER_PATH}/v1/sessions?{urlencode(query)}")
+        if not isinstance(page, dict) or not isinstance(page.get("data"), list):
+            raise SandboxHostError("the server's answer isn't a list of sessions.")
+        found += [each for each in page["data"] if each.get("host_id") == host_id]
+        if not page.get("has_more"):
+            return found
+        cursor = page.get("last_id")
+        # Part of the list won't do: `session` could take a missing session for none, and create another.
+        if not cursor or cursor in cursors:
+            raise SandboxHostError("the server didn't give the next page of sessions, so the list isn't complete.")
+        cursors.add(cursor)
+        query["after"] = cursor
+
+
+def session_line(each):
+    notes = [note for note, key in (("archived", "archived"), ("sub-agent", "parent_session_id")) if each.get(key)]
+    line = f"{each['id']}  {each.get('title') or '(no title)'}"
+    return f"{line} ({', '.join(notes)})" if notes else line
+
+
+def create_session(host_id, title, model):
     server, _ = read_setup(Path.home())
-    record = session_record()
-    if record.exists():
-        session_id = record.read_text().strip()
-        print(f"Using the session created earlier: {session_id}")
+    command = ["omni", "session", "create", "--agent", "codex", "--host-id", host_id]
+    command += ["--workspace", WORKSPACE, "--title", title, "--server", server, "--json"]
+    if model:
+        command += ["--model", model]
+    result = subprocess.run(command, capture_output=True, text=True, env=clean_environment(os.environ))
+    try:
+        if result.returncode != 0:
+            raise ValueError(without_credentials(result.stderr.strip()))
+        return json.loads(result.stdout)["session_id"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SandboxHostError(
+            f"omni session create failed: {exc}\n"
+            "If the server created the session after all, running this again uses it."
+        ) from exc
+
+
+def session(operator, title, model, chosen):
+    """Find the standing session, or create it, and make sure the Operator can edit it."""
+    host_id = host_status()
+    # The server knows the session after a replacement or an interrupted create; this disk doesn't.
+    standing = [
+        each for each in host_sessions(host_id) if not each.get("archived") and not each.get("parent_session_id")
+    ]
+    if chosen:
+        if chosen not in [each["id"] for each in standing]:
+            raise SandboxHostError(f"{chosen} isn't an active session on this Host. List them: {TASK}sessions")
+        session_id = chosen
+    elif len(standing) > 1:
+        raise SandboxHostError(
+            "this Host has several sessions:\n"
+            + "\n".join(session_line(each) for each in standing)
+            + f"\nChoose one with `{TASK}session -- --id <session ID>`, "
+            f"or delete the others with `{TASK}delete-session -- <session ID>`."
+        )
+    elif standing:
+        session_id = standing[0]["id"]
     else:
-        command = ["omni", "session", "create", "--agent", "codex", "--host-id", host_id]
-        command += ["--workspace", WORKSPACE, "--title", title, "--server", server, "--json"]
-        if model:
-            command += ["--model", model]
-        result = subprocess.run(command, capture_output=True, text=True, env=clean_environment(os.environ))
-        try:
-            if result.returncode != 0:
-                raise ValueError(without_credentials(result.stderr.strip()))
-            session_id = json.loads(result.stdout)["session_id"]
-        except (ValueError, KeyError) as exc:
-            raise SandboxHostError(
-                f"omni session create failed: {exc}\n"
-                "It may still have created a session. Look with `launch.py sessions` before trying again."
-            ) from exc
-        write_private(record, session_id + "\n")
+        session_id = None
+
+    if session_id:
+        print(f"Using the session {session_id}")
+    else:
+        session_id = create_session(host_id, title, model)
         print(f"Created session {session_id}")
 
     # Omnigent 0.27.0 has no CLI command for sharing. This is the documented REST call
@@ -298,28 +337,23 @@ def session(operator, title, model):
 
 
 def sessions():
-    """List this Host's sessions. A replacement sandbox has the same Host ID, so it sees the old ones."""
+    """List this Host's sessions."""
     _, host_id = read_setup(Path.home())
-    query = "visibility=mine&include_archived=true&limit=1000"
-    found = databricks("api", "get", f"{SERVER_PATH}/v1/sessions?{query}")["data"]
-    mine = [each for each in found if each.get("host_id") == host_id]
-    for each in mine:
-        print(f"{each['id']}  {each.get('title') or '(no title)'}")
-    if not mine:
+    found = host_sessions(host_id)
+    for each in found:
+        print(session_line(each))
+    if not found:
         print("No sessions on this Host.")
 
 
 def delete_session(session_id):
     """Delete a session and its chat history. Only its owner can, so not the Operator."""
     if not re.fullmatch(r"\w+", session_id):
-        raise SandboxHostError("that isn't a session ID. List them with `launch.py sessions`.")
+        raise SandboxHostError(f"that isn't a session ID. List them: {TASK}sessions")
     # Omnigent 0.27.0 has no CLI command for this either; also in openapi.json.
     answer = databricks("api", "delete", f"{SERVER_PATH}/v1/sessions/{session_id}")
     if answer.get("deleted") is not True:
         raise SandboxHostError("the server didn't confirm that it deleted the session.")
-    record = session_record()
-    if record.exists() and record.read_text().strip() == session_id:
-        record.unlink()
     print(f"Deleted session {session_id}")
 
 
@@ -332,12 +366,13 @@ def main(argv=None):
     create.add_argument("--operator", required=True)
     create.add_argument("--title", required=True)
     create.add_argument("--model")
+    create.add_argument("--id")
     commands.add_parser("delete-session").add_argument("session_id")
     args = parser.parse_args(argv)
     try:
         if args.command == "session":
             with session_lock():
-                session(args.operator, args.title, args.model)
+                session(args.operator, args.title, args.model, args.id)
         elif args.command == "delete-session":
             with session_lock():
                 delete_session(args.session_id)

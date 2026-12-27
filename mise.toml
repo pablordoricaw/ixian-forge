@@ -130,6 +130,38 @@ rm -f workspace.tfplan
 description = "Publish agents/coding-agent-config.json to the workspace as the Operator (creates it once, then updates it)"
 run = "python agents/publish_coding_agent_config.py"
 
+[tasks."agents:sandbox:secret"]
+description = "Renew sp-cloud-agents' sign-in secret for the Modal Sandbox Host, in Databricks and Modal, as the Operator (--hours as for launch)"
+run = "uv run agents/modal-sandbox-host/launch.py secret"
+
+[tasks."agents:sandbox:launch"]
+description = "Start the Modal Sandbox Host and wait until it is online (--hours 1 to 24, default 4; it costs money while it runs)"
+run = "uv run agents/modal-sandbox-host/launch.py launch"
+
+[tasks."agents:sandbox:status"]
+description = "Show the Modal sandbox's state, and whether its Host is online as sp-cloud-agents"
+run = "uv run agents/modal-sandbox-host/launch.py status"
+
+[tasks."agents:sandbox:logs"]
+description = "Show the Modal Sandbox Host's recent output (--lines, default 100)"
+run = "uv run agents/modal-sandbox-host/launch.py logs"
+
+[tasks."agents:sandbox:session"]
+description = "Share the Modal Sandbox Host's standing Codex session with the Operator (creates it if there is none)"
+run = "uv run agents/modal-sandbox-host/launch.py session"
+
+[tasks."agents:sandbox:sessions"]
+description = "List all sessions on the Modal Sandbox Host, archived ones too"
+run = "uv run agents/modal-sandbox-host/launch.py sessions"
+
+[tasks."agents:sandbox:delete-session"]
+description = "Delete one session on the Modal Sandbox Host, with its chat history (takes its ID)"
+run = "uv run agents/modal-sandbox-host/launch.py delete-session"
+
+[tasks."agents:sandbox:stop"]
+description = "Stop the Modal Sandbox Host; its files are lost, its sessions stay"
+run = "uv run agents/modal-sandbox-host/launch.py stop"
+
 [tasks."laptop:link"]
 description = "Symlink agents/laptop (common plus this OS) into the home directory; existing files are backed up"
 run = "python agents/link_laptop_config.py"

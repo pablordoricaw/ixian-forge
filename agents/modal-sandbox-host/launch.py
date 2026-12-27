@@ -2,21 +2,22 @@
 # requires-python = ">=3.12"
 # dependencies = ["modal==1.7.1"]
 # ///
-"""Run a Modal sandbox as a Sandbox Host owned by sp-cloud-agents (spike, #20).
+"""Run a Modal sandbox as a Sandbox Host owned by sp-cloud-agents.
 
-    uv run spikes/modal-sandbox-host/launch.py policy        print the federation policy to create
-    uv run spikes/modal-sandbox-host/launch.py launch        start the sandbox, unless it runs already
-    uv run spikes/modal-sandbox-host/launch.py status        sandbox state, and the Host's owner
-    uv run spikes/modal-sandbox-host/launch.py logs          the Host's recent output
-    uv run spikes/modal-sandbox-host/launch.py session       a Codex session shared with the Operator
-    uv run spikes/modal-sandbox-host/launch.py sessions      the Host's sessions
-    uv run spikes/modal-sandbox-host/launch.py delete-session ID    delete one, with its chat history
-    uv run spikes/modal-sandbox-host/launch.py stop          stop the sandbox
-    ... | uv run spikes/modal-sandbox-host/launch.py store-secret    fallback sign-in only
+Each command is also a Mise task, `mise run agents:sandbox:<command>`:
+
+    secret                 renew the sandbox's sign-in secret, in Databricks and Modal
+    launch                 start the sandbox, unless it runs already, and wait for the Host
+    status                 sandbox state, and the Host's owner
+    logs                   the Host's recent output
+    session                the standing Codex session, shared with the Operator
+    sessions               the Host's sessions
+    delete-session ID      delete one, with its chat history
+    stop                   stop the sandbox
 
 The workspace URL, the service principal and the Operator's address come from
-the Databricks CLI profile, so none is committed. That profile is used only on
-this machine: nothing of the Operator's goes into the sandbox.
+the Databricks CLI profiles, so none is committed. Those profiles are used only
+on this machine: nothing of the Operator's goes into the sandbox.
 """
 
 import argparse
@@ -24,44 +25,65 @@ import json
 import re
 import subprocess
 import sys
+import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-# Modal puts the App in the identity token only if its name is letters, digits, dashes, periods and underscores.
-APP = "ixian-forge-spike-20"
+APP = "ixian-forge"
 NAME = "modal-sandbox-host"
+ALREADY_RUNNING = f"{NAME} is already running. Stop it first to change its settings."
 SERVICE_PRINCIPAL = "sp-cloud-agents"
 SECRET = "sp-cloud-agents-oauth"
 SECRET_KEY = "DATABRICKS_CLIENT_SECRET"
-GITHUB_SECRET = "adb_ixian_forge.agent_secrets.gh-pat-test"
+GITHUB_SECRET = "adb_ixian_forge.agent_secrets.github_credential"
+TASK = "mise run agents:sandbox:"
 
+DEFAULT_HOURS = 4
 MAX_HOURS = 24  # Modal's limit
+SECRET_MARGIN_HOURS = 1  # the sign-in secret outlives the sandbox by this much
+CLOCK_MARGIN = timedelta(minutes=5)  # so a fast clock here never makes an active secret look expired
 CPU = 2.0
 MEMORY_MIB = 4096
+ONLINE_TIMEOUT_S = 600  # `ug configure` alone may take 300 s
+POLL_S = 10
+CHECK_TIMEOUT_S = 60
 IN_SANDBOX = ["/opt/venv/bin/python", "/opt/cloud-agent/sandbox_host.py"]
+
+INTERRUPTED = {
+    "launch": "The sandbox may be running, and costing money. "
+    f"Check it with `{TASK}status`, or stop it with `{TASK}stop`.",
+    "secret": "Databricks may have a new secret that nothing uses. It expires by itself.",
+    "session": "It may still be running in the sandbox. Running it again is safe.",
+}
 
 
 class LaunchError(Exception):
     pass
 
 
-def databricks(profile, *args):
-    """Run a read-only Databricks CLI command as the Operator and return its JSON."""
+def run_databricks(profile, *args):
+    """Run a Databricks CLI command as the Operator. Its output may hold a secret, so show it with care."""
     try:
-        result = subprocess.run(
-            ["databricks", *args, "-p", profile, "-o", "json"], capture_output=True, text=True
-        )
+        return subprocess.run(["databricks", *args, "-p", profile, "-o", "json"], capture_output=True, text=True)
     except FileNotFoundError as exc:
         raise LaunchError("the Databricks CLI isn't installed.") from exc
+
+
+def databricks(profile, *args):
+    """Run a read-only command and return its JSON. Its errors show stderr, so never create a secret with it."""
+    result = run_databricks(profile, *args)
     try:
         answer = json.loads(result.stdout)
     except ValueError:
         answer = None
     if result.returncode != 0 or answer is None:
+        # The account profile signs in through the Azure CLI (infra/README.md).
+        sign_in = "az login" if args[0] == "account" else f"databricks auth login --profile {profile}"
         raise LaunchError(
             f"`databricks {' '.join(args[:2])}` failed for the CLI profile {profile}. "
-            f"Sign in with `databricks auth login --profile {profile}`. {result.stderr.strip()}".rstrip()
+            f"Sign in with `{sign_in}`. {result.stderr.strip()}".rstrip()
         )
     return answer
 
@@ -73,11 +95,13 @@ def workspace_host(profile):
     return host.rstrip("/")
 
 
-def client_id(profile):
-    found = databricks(profile, "service-principals", "list", "--filter", f'displayName eq "{SERVICE_PRINCIPAL}"')
-    if len(found) != 1 or not found[0].get("applicationId"):
+def service_principal(profile, field, *scope):
+    """One field of sp-cloud-agents, as the workspace or (scope "account") the account knows it."""
+    command = [*scope, "service-principals", "list", "--filter", f'displayName eq "{SERVICE_PRINCIPAL}"']
+    found = databricks(profile, *command)
+    if len(found) != 1 or not found[0].get(field):
         raise LaunchError(f"found {len(found)} service principals named {SERVICE_PRINCIPAL}, expected one.")
-    return found[0]["applicationId"]
+    return found[0][field]
 
 
 def host_id(host):
@@ -95,100 +119,203 @@ def running_sandbox(modal):
 def require_running(modal):
     sandbox = running_sandbox(modal)
     if sandbox is None:
-        raise LaunchError("the sandbox isn't running. Start it with `launch`.")
+        raise LaunchError(f"the sandbox isn't running. Start it with `{TASK}launch`.")
     return sandbox
 
 
-def policy(modal, args):
-    # Everyone's Modal tokens share one issuer and audience, so the subject has to be an ID
-    # Modal assigns. An App's name, or `sub`, which changes per container, won't do.
-    app = modal.App.lookup(APP, create_if_missing=True)
-    oidc = {
-        "issuer": "https://oidc.modal.com",
-        "audiences": ["oidc.modal.com"],
-        "subject_claim": "app_id",
-        "subject": app.app_id,
-    }
-    print(json.dumps({"description": f"Modal App {APP} (#20)", "oidc_policy": oidc}, indent=2))
+def is_expired(secret):
+    try:
+        expires = datetime.fromisoformat(secret["expire_time"])
+    except (KeyError, TypeError, ValueError):
+        return False  # it has no end, or none we can read
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    return expires < datetime.now(timezone.utc) - CLOCK_MARGIN
 
 
-def store_secret(modal, args):
-    if sys.stdin.isatty():
-        raise LaunchError("pipe in the output of `databricks account service-principal-secrets create`.")
+def delete_databricks_secret(profile, principal, secret_id):
+    command = ["account", "service-principal-secrets", "delete", principal, secret_id]
+    return run_databricks(profile, *command).returncode == 0
+
+
+def delete_expired_secrets(profile, principal):
+    """Delete only expired ones, as a running sandbox may use any other; return how many are left."""
+    found = databricks(profile, "account", "service-principal-secrets", "list", principal)
+    expired = [each["id"] for each in found if is_expired(each) and each.get("id")]
+    deleted = sum(delete_databricks_secret(profile, principal, each) for each in expired)
+    if deleted:
+        print(f"Deleted {deleted} expired Databricks secret(s) of {SERVICE_PRINCIPAL}.")
+    if deleted < len(expired):
+        print(f"warning: couldn't delete {len(expired) - deleted} expired Databricks secret(s).", file=sys.stderr)
+    return len(found) - deleted
+
+
+def undo_databricks_secret(profile, principal, secret_id, lifetime_hours):
+    """Delete the secret just created, and say how that went."""
+    if delete_databricks_secret(profile, principal, secret_id):
+        return "The new Databricks secret was deleted again."
+    return (
+        "The new Databricks secret couldn't be deleted. Nothing uses it, and it expires "
+        f"in {lifetime_hours} h. To delete it sooner, see `databricks account service-principal-secrets`."
+    )
+
+
+def create_databricks_secret(profile, principal, lifetime_hours, others):
+    """Return the new secret's ID and value. No error may show the command's output: it can hold the value."""
+    lifetime = f"{lifetime_hours * 60 * 60}s"
+    command = ["account", "service-principal-secrets", "create", principal, "--lifetime", lifetime]
+    result = run_databricks(profile, *command)
     try:
-        value = json.load(sys.stdin)["secret"]
-    except (ValueError, KeyError, TypeError):
-        value = None
-    if not isinstance(value, str) or not value:
-        # No detail: the input may hold the secret.
-        raise LaunchError('no "secret" in the JSON on standard input.') from None
+        answer = json.loads(result.stdout)
+    except ValueError:
+        answer = None
+    answer = answer if isinstance(answer, dict) else {}
+    secret_id, value = answer.get("id"), answer.get("secret")
+    has_id = isinstance(secret_id, str) and re.fullmatch(r"\w[\w-]*", secret_id) and secret_id != value
+    if result.returncode == 0 and has_id and isinstance(value, str) and value:
+        return secret_id, value
+
+    if has_id:
+        outcome = undo_databricks_secret(profile, principal, secret_id, lifetime_hours)
+    else:
+        outcome = f"If it made a secret after all, nothing uses it, and it expires in {lifetime_hours} h."
+    raise LaunchError(
+        f"creating the Databricks secret failed (exit code {result.returncode}). Its output isn't shown, "
+        f"because it can hold the secret. {SERVICE_PRINCIPAL} has {others} other secret(s), and Databricks "
+        f"allows five. The Modal Secret hasn't changed. {outcome}"
+    )
+
+
+def secret(modal, args):
+    # First, so that a Modal sign-in that doesn't work stops us before there is a new secret.
+    stored = modal.Secret.from_name(args.secret_name)
     try:
-        modal.Secret.objects.create(args.secret_name, {SECRET_KEY: value})
-    except modal.exception.AlreadyExistsError as exc:
+        stored.hydrate()
+    except modal.exception.NotFoundError:
+        stored = None
+
+    lifetime_hours = args.hours + SECRET_MARGIN_HOURS
+    principal = service_principal(args.profile, "id", "account")
+    others = delete_expired_secrets(args.profile, principal)
+    secret_id, value = create_databricks_secret(args.profile, principal, lifetime_hours, others)
+    try:
+        if stored is None:
+            modal.Secret.objects.create(args.secret_name, {SECRET_KEY: value})
+        else:
+            stored.update({SECRET_KEY: value})  # in place, so there is always one
+    except BaseException as exc:  # Ctrl-C too: the new secret must not stay behind
+        outcome = undo_databricks_secret(args.profile, principal, secret_id, lifetime_hours)
+        # Only the error's type: its text could repeat what we sent.
         raise LaunchError(
-            f"the Modal Secret {args.secret_name} exists. Run `modal secret delete {args.secret_name}` first."
-        ) from exc
-    print(f"Stored it in the Modal Secret {args.secret_name}.")
+            f"storing the secret in Modal failed ({type(exc).__name__}). {outcome} Run this again before "
+            f"the next launch: the Modal Secret {args.secret_name} may be missing or no longer work."
+        ) from None
+    print(
+        f"The Modal Secret {args.secret_name} has a new sign-in secret, which expires in {lifetime_hours} h. "
+        f"Launch now, for at most {args.hours} h."
+    )
+
+
+def describe(state):
+    if not state.termination_reason_name:
+        return state.state_name
+    return f"{state.state_name} ({state.termination_reason_name}, exit code {state.exit_code})"
+
+
+def check_host(modal, sandbox):
+    """Return None if the Host is online and sp-cloud-agents owns it, or else why not."""
+    try:
+        state = sandbox.status()
+        if state.termination_reason_name:
+            raise LaunchError(f"the sandbox stopped before the Host was online: {describe(state)}. See `{TASK}logs`.")
+        if not state.is_running:
+            return f"the sandbox is {state.state_name}"
+        code, _, errors = execute(sandbox, "status", timeout=CHECK_TIMEOUT_S)
+    except modal.exception.AuthError:
+        raise
+    except (modal.exception.Error, OSError) as exc:
+        return f"the check failed: {type(exc).__name__}"  # the next one may work
+    return None if code == 0 else " ".join(errors.split()) or f"the check failed with exit code {code}"
+
+
+def wait_until_online(modal, sandbox):
+    start = time.monotonic()
+    while reason := check_host(modal, sandbox):
+        waited = time.monotonic() - start
+        if waited >= ONLINE_TIMEOUT_S:
+            raise LaunchError(
+                f"the Host isn't online after {waited:.0f} s: {reason}\n"
+                f"The sandbox is still running, and costing money. See `{TASK}logs`, "
+                f"or stop it with `{TASK}stop`."
+            )
+        print(f"Waiting for the Host, {waited:.0f} s: {reason}", flush=True)
+        time.sleep(POLL_S)
+    print(f"Host online. Owner: {SERVICE_PRINCIPAL}.")
 
 
 def launch(modal, args):
-    already = f"{NAME} is already running. Stop it first to change its settings."
-    if running_sandbox(modal) is not None:
-        print(already)
-        return
+    sandbox = running_sandbox(modal)
+    if sandbox is None:
+        sandbox = start_sandbox(modal, args)
+    else:
+        print(ALREADY_RUNNING)
+    wait_until_online(modal, sandbox)
 
+
+def start_sandbox(modal, args):
     host = workspace_host(args.profile)
     env = {
         "DATABRICKS_HOST": host,
-        "DATABRICKS_CLIENT_ID": client_id(args.profile),
+        "DATABRICKS_CLIENT_ID": service_principal(args.profile, "applicationId"),
         "SANDBOX_HOST_ID": host_id(host),
         "SANDBOX_HOST_NAME": NAME,
-        "SANDBOX_SIGN_IN": args.sign_in,
         "SANDBOX_GITHUB_SECRET": args.github_secret,
     }
-    secrets = []
-    if args.sign_in == "secret":
-        secret = modal.Secret.from_name(args.secret_name, required_keys=[SECRET_KEY])
-        try:
-            secret.hydrate()
-        except (modal.exception.NotFoundError, modal.exception.InvalidError) as exc:
-            raise LaunchError(
-                f"no Modal Secret {args.secret_name} with a {SECRET_KEY}. Create it with `store-secret`."
-            ) from exc
-        secrets.append(secret)
+    sign_in = modal.Secret.from_name(args.secret_name, required_keys=[SECRET_KEY])
+    try:
+        sign_in.hydrate()
+    except (modal.exception.NotFoundError, modal.exception.InvalidError) as exc:
+        raise LaunchError(
+            f"no Modal Secret {args.secret_name} with a {SECRET_KEY}. Create it with `{TASK}secret`."
+        ) from exc
 
     app = modal.App.lookup(APP, create_if_missing=True)
     print("Building the image if it changed. The first time takes some minutes.")
     try:
         with modal.enable_output():
-            modal.Sandbox.create(
+            sandbox = modal.Sandbox.create(
                 *IN_SANDBOX,
                 "run",
                 app=app,
                 name=NAME,  # unique among running sandboxes: a second launch can't start another
-                tags={"project": "ixian-forge", "issue": "20"},
+                tags={"project": "ixian-forge"},
                 image=modal.Image.from_dockerfile(HERE / "Dockerfile", context_dir=HERE),
                 env=env,
-                secrets=secrets,
-                include_oidc_identity_token=args.sign_in == "federation",
+                secrets=[sign_in],
                 timeout=args.hours * 60 * 60,
                 # The request is also the limit, so the cost can't burst past it.
                 cpu=(CPU, CPU),
                 memory=(MEMORY_MIB, MEMORY_MIB),
             )
     except modal.exception.AlreadyExistsError:
-        print(already)
-        return
-    print(f"Started {NAME} for at most {args.hours} h. Check it with `status` and `logs`.")
+        print(ALREADY_RUNNING)
+        return require_running(modal)
+    print(f"Started {NAME} for at most {args.hours} h.")
+    return sandbox
+
+
+def execute(sandbox, *args, timeout=None):
+    """Run sandbox_host.py in the sandbox; return its exit code, output and errors."""
+    process = sandbox.exec(*IN_SANDBOX, *args, timeout=timeout)
+    output, errors = process.stdout.read(), process.stderr.read()
+    return process.wait(), output, errors.strip().removeprefix("error: ")
 
 
 def run_in_sandbox(sandbox, *args):
-    process = sandbox.exec(*IN_SANDBOX, *args)
-    output, errors = process.stdout.read(), process.stderr.read()
-    code = process.wait()
+    code, output, errors = execute(sandbox, *args)
     print(output, end="")
     if code != 0:
-        raise LaunchError(errors.strip().removeprefix("error: ") or f"exit code {code} in the sandbox")
+        raise LaunchError(errors or f"exit code {code} in the sandbox")
 
 
 def status(modal, args):
@@ -198,8 +325,7 @@ def status(modal, args):
         print(f"{NAME} has never run.")
         return
     state = sandbox.status()
-    why = f" ({state.termination_reason_name}, exit code {state.exit_code})" if state.termination_reason_name else ""
-    print(f"Sandbox: {state.state_name}{why}, since {state.since:%Y-%m-%d %H:%M} UTC")
+    print(f"Sandbox: {describe(state)}, since {state.since:%Y-%m-%d %H:%M} UTC")
     if state.is_running:
         run_in_sandbox(sandbox, "status")
 
@@ -219,8 +345,9 @@ def session(modal, args):
     operator = databricks(args.profile, "api", "get", "/api/2.0/omnigent/v1/me").get("user_id")
     if not operator:
         raise LaunchError("Omnigent didn't say who the Operator is.")
-    model = ["--model", args.model] if args.model else []
-    run_in_sandbox(sandbox, "session", "--operator", operator, "--title", args.title, *model)
+    options = ["--model", args.model] if args.model else []
+    options += ["--id", args.id] if args.id else []
+    run_in_sandbox(sandbox, "session", "--operator", operator, "--title", args.title, *options)
 
 
 def sessions(modal, args):
@@ -255,15 +382,35 @@ def secret_name(text):
 
 def parse(argv):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--profile", default="adb-ixian-forge", help="the Operator's Databricks CLI profile")
+    # On each command, not before it: Mise adds its arguments at the end.
+    workspace = argparse.ArgumentParser(add_help=False)
+    workspace.add_argument("--profile", default="adb-ixian-forge", help="the Operator's Databricks CLI profile")
+    sign_in = argparse.ArgumentParser(add_help=False)
+    sign_in.add_argument("--secret-name", default=SECRET, help="the Modal Secret with the sign-in secret")
+
     commands = parser.add_subparsers(dest="command", required=True)
-    for name, function in (("policy", policy), ("status", status), ("sessions", sessions), ("stop", stop)):
+    for name, function in (("status", status), ("sessions", sessions), ("stop", stop)):
         commands.add_parser(name).set_defaults(function=function)
 
-    start = commands.add_parser("launch")
-    start.add_argument("--hours", type=hours, default=4, help="the sandbox's lifetime (default 4, at most 24)")
-    start.add_argument("--sign-in", choices=["federation", "secret"], default="federation")
-    start.add_argument("--secret-name", default=SECRET, help="the Modal Secret for --sign-in secret")
+    renew = commands.add_parser("secret", parents=[sign_in])
+    renew.add_argument(
+        "--hours",
+        type=hours,
+        default=DEFAULT_HOURS,
+        help=f"the --hours of the next launch; the secret lasts an hour more (default {DEFAULT_HOURS})",
+    )
+    renew.add_argument(
+        "--profile", default="adb-pablordoricaw-account", help="the Operator's Databricks CLI profile for the account"
+    )
+    renew.set_defaults(function=secret)
+
+    start = commands.add_parser("launch", parents=[workspace, sign_in])
+    start.add_argument(
+        "--hours",
+        type=hours,
+        default=DEFAULT_HOURS,
+        help=f"the sandbox's lifetime (default {DEFAULT_HOURS}, at most {MAX_HOURS})",
+    )
     start.add_argument(
         "--github-secret",
         type=secret_name,
@@ -272,17 +419,16 @@ def parse(argv):
     )
     start.set_defaults(function=launch)
 
-    store = commands.add_parser("store-secret")
-    store.add_argument("--secret-name", default=SECRET)
-    store.set_defaults(function=store_secret)
-
     show = commands.add_parser("logs")
     show.add_argument("--lines", type=int, default=100)
     show.set_defaults(function=logs)
 
-    create = commands.add_parser("session")
-    create.add_argument("--title", default="Cloud Agent (Modal)")
-    create.add_argument("--model", help="a model service; by default the Coding Agent Configuration's")
+    create = commands.add_parser("session", parents=[workspace])
+    create.add_argument("--id", help="which session to share, if the Host has several")
+    create.add_argument("--title", default="Cloud Agent (Modal)", help="only for a new session")
+    create.add_argument(
+        "--model", help="only for a new session: a model service; by default the Coding Agent Configuration's"
+    )
     create.set_defaults(function=session)
 
     delete = commands.add_parser("delete-session")
@@ -306,6 +452,9 @@ def main(argv=None):
     except modal.exception.AuthError as exc:
         print(f"error: not signed in to Modal. Run `uvx modal token new`. {exc}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print(f"\nInterrupted. {INTERRUPTED.get(args.command, '')}".rstrip(), file=sys.stderr)
+        return 130
     return 0
 
 

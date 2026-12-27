@@ -12,14 +12,17 @@ import sys
 import tempfile
 import types
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "agents" / "modal-sandbox-host"
 HOST = "https://adb-1234567890123456.7.azuredatabricks.net"
 CLIENT_ID = "00000000-0000-0000-0000-000000000000"
 OPERATOR = "operator@example.com"
+SECRET_VALUE = "hunter2"
+HOST_ID = "a" * 32
 
 
 def load(name):
@@ -33,31 +36,63 @@ launch = load("launch")
 sandbox_host = load("sandbox_host")
 
 
-class NotFoundError(Exception):
+class ModalError(Exception):
     pass
 
 
-class AlreadyExistsError(Exception):
+class NotFoundError(ModalError):
     pass
 
 
-class InvalidError(Exception):
+class AlreadyExistsError(ModalError):
     pass
 
 
-class AuthError(Exception):
+class InvalidError(ModalError):
     pass
+
+
+class AuthError(ModalError):
+    pass
+
+
+def sandbox_state(name="ready", reason=None, exit_code=None):
+    return types.SimpleNamespace(
+        state_name=name,
+        termination_reason_name=reason,
+        exit_code=exit_code,
+        is_running=name == "ready",
+        since=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    )
+
+
+def fake_process(code=0, output="", errors=""):
+    process = mock.Mock()
+    process.stdout.read.return_value = output
+    process.stderr.read.return_value = errors
+    process.wait.return_value = code
+    return process
+
+
+def fake_sandbox(*processes):
+    """A running sandbox. Its commands end as given, the last one again and again; by default they work."""
+    sandbox = mock.Mock()
+    sandbox.status.return_value = sandbox_state()
+    processes = list(processes) or [fake_process()]
+    sandbox.exec.side_effect = lambda *args, **kwargs: processes.pop(0) if len(processes) > 1 else processes[0]
+    return sandbox
 
 
 def fake_modal(running=None):
     modal = mock.MagicMock()
     modal.exception = types.SimpleNamespace(
+        Error=ModalError,
         NotFoundError=NotFoundError,
         AlreadyExistsError=AlreadyExistsError,
         InvalidError=InvalidError,
         AuthError=AuthError,
     )
-    modal.App.lookup.return_value.app_id = "ap-fake"
+    modal.Sandbox.create.return_value = fake_sandbox()
     if running is None:
         modal.Sandbox.from_name.side_effect = NotFoundError
     else:
@@ -66,7 +101,7 @@ def fake_modal(running=None):
 
 
 def fake_databricks(command, **kwargs):
-    """The Operator's CLI profile."""
+    """The Operator's CLI profile for the workspace."""
     answers = {
         "auth": {"details": {"host": HOST + "/"}},
         "service-principals": [{"applicationId": CLIENT_ID}],
@@ -76,13 +111,24 @@ def fake_databricks(command, **kwargs):
 
 
 class LaunchTest(unittest.TestCase):
-    def run_launch(self, *argv, modal=None, stdin="", run=fake_databricks):
+    def setUp(self):
+        # Waiting takes no time, but the clock moves on.
+        self.clock = 0
+
+        def sleep(seconds):
+            self.clock += seconds
+
+        for name, fake in (("sleep", sleep), ("monotonic", lambda: self.clock)):
+            patch = mock.patch.object(launch.time, name, fake)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def run_launch(self, *argv, modal=None, run=fake_databricks):
         """Run launch.py; return its exit code, output and errors."""
         out, err = io.StringIO(), io.StringIO()
         with (
             mock.patch.dict("sys.modules", {"modal": modal}),
             mock.patch.object(launch.subprocess, "run", side_effect=run),
-            mock.patch("sys.stdin", io.StringIO(stdin)),
             contextlib.redirect_stdout(out),
             contextlib.redirect_stderr(err),
         ):
@@ -96,58 +142,109 @@ class LaunchTest(unittest.TestCase):
         modal.Sandbox.create.assert_called_once()
         options = modal.Sandbox.create.call_args.kwargs
         self.assertEqual(options["name"], launch.NAME)
-        self.assertEqual(options["tags"]["issue"], "20")
         self.assertEqual(options["timeout"], 4 * 60 * 60)
         self.assertEqual(options["cpu"], (2.0, 2.0))
         self.assertEqual(options["memory"], (4096, 4096))
-
-    def test_federation_uses_the_modal_token_and_no_secret(self):
-        modal = fake_modal()
-        self.run_launch("launch", modal=modal)
-        options = modal.Sandbox.create.call_args.kwargs
-        self.assertTrue(options["include_oidc_identity_token"])
-        self.assertEqual(options["secrets"], [])
-        self.assertEqual(options["env"]["DATABRICKS_CLIENT_ID"], CLIENT_ID)
 
     def test_nothing_of_the_operator_goes_into_the_sandbox(self):
         modal = fake_modal()
         self.run_launch("launch", modal=modal)
         env = modal.Sandbox.create.call_args.kwargs["env"]
         databricks = {"DATABRICKS_HOST", "DATABRICKS_CLIENT_ID"}
-        sandbox = {"SANDBOX_HOST_ID", "SANDBOX_HOST_NAME", "SANDBOX_SIGN_IN", "SANDBOX_GITHUB_SECRET"}
+        sandbox = {"SANDBOX_HOST_ID", "SANDBOX_HOST_NAME", "SANDBOX_GITHUB_SECRET"}
         self.assertEqual(set(env), databricks | sandbox)
         self.assertNotIn(OPERATOR, json.dumps(env))
 
-    def test_secret_sign_in_names_the_modal_secret(self):
+    def test_the_sandbox_gets_the_modal_secret(self):
         modal = fake_modal()
-        code, _, _ = self.run_launch("launch", "--sign-in", "secret", modal=modal)
+        code, _, _ = self.run_launch("launch", modal=modal)
         self.assertEqual(code, 0)
         modal.Secret.from_name.assert_called_once_with(launch.SECRET, required_keys=[launch.SECRET_KEY])
         options = modal.Sandbox.create.call_args.kwargs
         self.assertEqual(options["secrets"], [modal.Secret.from_name.return_value])
-        self.assertFalse(options["include_oidc_identity_token"])
+        self.assertEqual(options["env"]["DATABRICKS_CLIENT_ID"], CLIENT_ID)
 
     def test_a_missing_modal_secret_stops_the_launch(self):
         modal = fake_modal()
         modal.Secret.from_name.return_value.hydrate.side_effect = NotFoundError
-        code, _, err = self.run_launch("launch", "--sign-in", "secret", modal=modal)
+        code, _, err = self.run_launch("launch", modal=modal)
         self.assertEqual(code, 1)
-        self.assertIn("store-secret", err)
+        self.assertIn("agents:sandbox:secret", err)
         modal.Sandbox.create.assert_not_called()
 
-    def test_launching_again_starts_nothing(self):
-        modal = fake_modal(running=mock.Mock())
+    def test_launching_again_starts_nothing_but_waits_for_the_host(self):
+        sandbox = fake_sandbox(fake_process(1, errors="error: the Host is offline."), fake_process())
+        modal = fake_modal(running=sandbox)
         code, out, _ = self.run_launch("launch", modal=modal)
         self.assertEqual(code, 0)
         self.assertIn("already running", out)
+        self.assertIn("Host online", out)
+        self.assertEqual(sandbox.exec.call_count, 2)
         modal.Sandbox.create.assert_not_called()
 
     def test_losing_a_race_to_another_launch_is_not_an_error(self):
+        sandbox = fake_sandbox()
         modal = fake_modal()
+        modal.Sandbox.from_name.side_effect = [NotFoundError, sandbox]
         modal.Sandbox.create.side_effect = AlreadyExistsError
         code, out, _ = self.run_launch("launch", modal=modal)
         self.assertEqual(code, 0)
         self.assertIn("already running", out)
+        sandbox.exec.assert_called_once()
+
+    def launch_with(self, sandbox):
+        modal = fake_modal()
+        modal.Sandbox.create.return_value = sandbox
+        return self.run_launch("launch", modal=modal)
+
+    def test_launch_waits_until_the_host_is_online(self):
+        not_yet = fake_process(1, errors="error: the Host is still being set up.\n")
+        sandbox = fake_sandbox(not_yet, not_yet, fake_process(output="Host online."))
+        sandbox.status.side_effect = [sandbox_state("scheduled"), *[sandbox_state()] * 3]
+        code, out, err = self.launch_with(sandbox)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("0 s: the sandbox is scheduled\n", out)
+        self.assertIn("20 s: the Host is still being set up.\n", out)
+        self.assertTrue(out.endswith("Host online. Owner: sp-cloud-agents.\n"))
+        for call in sandbox.exec.call_args_list:
+            self.assertEqual(call.args, (*launch.IN_SANDBOX, "status"))
+            self.assertEqual(call.kwargs["timeout"], launch.CHECK_TIMEOUT_S)
+
+    def test_a_sandbox_that_stops_while_waiting_fails_the_launch_at_once(self):
+        sandbox = fake_sandbox(fake_process(1, errors="error: the Host is still being set up."))
+        sandbox.status.side_effect = [sandbox_state(), sandbox_state("terminated", "completed", 1)]
+        code, _, err = self.launch_with(sandbox)
+        self.assertEqual(code, 1)
+        self.assertIn("terminated (completed, exit code 1)", err)
+        self.assertIn("agents:sandbox:logs", err)
+        self.assertNotIn("costing money", err)
+        self.assertEqual(self.clock, launch.POLL_S)
+
+    def test_a_launch_that_takes_too_long_says_why_and_what_still_costs_money(self):
+        # Long enough for `ug configure` to use all its time.
+        self.assertGreater(launch.ONLINE_TIMEOUT_S, sandbox_host.UG_CONFIGURE_TIMEOUT_S)
+        code, _, err = self.launch_with(fake_sandbox(fake_process(1, errors="error: the Host is\noffline.")))
+        self.assertEqual(code, 1)
+        self.assertEqual(self.clock, launch.ONLINE_TIMEOUT_S)
+        self.assertIn("the Host is offline.", err)
+        self.assertIn("still running, and costing money", err)
+        self.assertIn("agents:sandbox:stop", err)
+
+    def test_a_check_that_fails_or_hangs_is_tried_again(self):
+        sandbox = fake_sandbox()
+        sandbox.exec.side_effect = [ModalError, ConnectionResetError, fake_process(-1), fake_process()]
+        code, out, _ = self.launch_with(sandbox)
+        self.assertEqual(code, 0)
+        self.assertIn("ConnectionResetError", out)
+        self.assertIn("exit code -1", out)
+
+    def test_ctrl_c_while_waiting_says_what_is_left_running(self):
+        sandbox = fake_sandbox()
+        sandbox.exec.side_effect = KeyboardInterrupt
+        code, _, err = self.launch_with(sandbox)
+        self.assertEqual(code, 130)
+        self.assertIn("costing money", err)
+        self.assertIn("agents:sandbox:stop", err)
 
     def test_the_host_id_is_stable_and_what_omnigent_accepts(self):
         self.assertEqual(launch.host_id(HOST), launch.host_id(HOST))
@@ -191,46 +288,15 @@ class LaunchTest(unittest.TestCase):
                 self.assertIn(message, err)
                 modal.Sandbox.create.assert_not_called()
 
-    def test_the_policy_matches_an_id_only_this_app_can_have(self):
-        code, out, _ = self.run_launch("policy", modal=fake_modal())
-        self.assertEqual(code, 0)
-        oidc = json.loads(out)["oidc_policy"]
-        self.assertEqual((oidc["subject_claim"], oidc["subject"]), ("app_id", "ap-fake"))
-
-    def test_store_secret_reads_standard_input_and_prints_no_secret(self):
-        modal = fake_modal()
-        code, out, err = self.run_launch("store-secret", modal=modal, stdin='{"secret": "hunter2"}')
-        self.assertEqual(code, 0)
-        modal.Secret.objects.create.assert_called_once_with(launch.SECRET, {launch.SECRET_KEY: "hunter2"})
-        self.assertNotIn("hunter2", out + err)
-
-        code, out, err = self.run_launch("store-secret", modal=modal, stdin='"hunter2"')
-        self.assertEqual(code, 1)
-        self.assertNotIn("hunter2", out + err)
-
     def test_status_reports_the_sandbox_and_the_host(self):
-        sandbox = mock.Mock()
-        sandbox.status.return_value = types.SimpleNamespace(
-            state_name="ready",
-            termination_reason_name=None,
-            is_running=True,
-            since=datetime(2026, 1, 1, tzinfo=timezone.utc),
-        )
-        process = sandbox.exec.return_value
-        process.stdout.read.return_value = "Host online.\n"
-        process.stderr.read.return_value = ""
-        process.wait.return_value = 0
+        sandbox = fake_sandbox(fake_process(output="Host online.\n"))
         code, out, _ = self.run_launch("status", modal=fake_modal(running=sandbox))
         self.assertEqual(code, 0)
         self.assertIn("ready", out)
         self.assertIn("Host online.", out)
 
     def test_a_failure_in_the_sandbox_is_reported(self):
-        sandbox = mock.Mock()
-        process = sandbox.exec.return_value
-        process.stdout.read.return_value = ""
-        process.stderr.read.return_value = "error: the Host is offline.\n"
-        process.wait.return_value = 1
+        sandbox = fake_sandbox(fake_process(1, errors="error: the Host is offline.\n"))
         code, _, err = self.run_launch("session", modal=fake_modal(running=sandbox))
         self.assertEqual((code, err), (1, "error: the Host is offline.\n"))
         self.assertIn(OPERATOR, sandbox.exec.call_args.args)
@@ -238,21 +304,187 @@ class LaunchTest(unittest.TestCase):
     def test_sessions_are_listed_and_deleted_in_the_sandbox(self):
         for argv in (["sessions"], ["delete-session", "conv_1"]):
             with self.subTest(argv=argv):
-                sandbox = mock.Mock()
-                process = sandbox.exec.return_value
-                process.stdout.read.return_value = process.stderr.read.return_value = ""
-                process.wait.return_value = 0
+                sandbox = fake_sandbox()
                 self.assertEqual(self.run_launch(*argv, modal=fake_modal(running=sandbox))[0], 0)
-                sandbox.exec.assert_called_once_with(*launch.IN_SANDBOX, *argv)
+                sandbox.exec.assert_called_once_with(*launch.IN_SANDBOX, *argv, timeout=None)
                 code, _, err = self.run_launch(*argv, modal=fake_modal())
                 self.assertEqual(code, 1)
                 self.assertIn("isn't running", err)
+
+    def test_a_session_can_be_chosen_by_id(self):
+        sandbox = fake_sandbox()
+        self.assertEqual(self.run_launch("session", "--id", "conv_2", modal=fake_modal(running=sandbox))[0], 0)
+        self.assertEqual(sandbox.exec.call_args.args[-2:], ("--id", "conv_2"))
 
     def test_stop_ends_the_sandbox_and_can_be_repeated(self):
         sandbox = mock.Mock()
         self.assertEqual(self.run_launch("stop", modal=fake_modal(running=sandbox))[0], 0)
         sandbox.terminate.assert_called_once_with(wait=True)
         self.assertEqual(self.run_launch("stop", modal=fake_modal())[0], 0)
+
+
+class SecretTest(unittest.TestCase):
+    """`secret`, with the account's CLI profile and Modal's Secrets faked."""
+
+    def setUp(self):
+        self.modal = fake_modal()
+        self.stored = self.modal.Secret.from_name.return_value
+        self.commands = []
+        self.secrets = []
+        self.created = (0, json.dumps({"id": "new-id", "secret": SECRET_VALUE}))
+        self.delete_code = 0
+
+    def fake_run(self, command, **kwargs):
+        self.commands.append(command)
+        code, output = 0, ""
+        if command[1:4] == ["account", "service-principals", "list"]:
+            output = json.dumps([{"id": "42", "applicationId": CLIENT_ID}])
+        elif command[3] == "list":
+            output = json.dumps(self.secrets)
+        elif command[3] == "create":
+            if isinstance(self.created, BaseException):
+                raise self.created
+            code, output = self.created
+        elif command[3] == "delete":
+            code = self.delete_code
+        # The CLI could say anything on stderr, even the secret.
+        return subprocess.CompletedProcess(command, code, output, SECRET_VALUE if code else "")
+
+    def renew(self, *argv):
+        """Run `secret`; return its exit code, output and errors, none of which may show the value."""
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.dict("sys.modules", {"modal": self.modal}),
+            mock.patch.object(launch.subprocess, "run", side_effect=self.fake_run),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = launch.main(["secret", *argv])
+        self.assertNotIn(SECRET_VALUE, out.getvalue() + err.getvalue())
+        self.assertNotIn(SECRET_VALUE, json.dumps(self.commands))
+        return code, out.getvalue(), err.getvalue()
+
+    def called(self, verb):
+        return [command[4:-4] for command in self.commands if command[2:4] == ["service-principal-secrets", verb]]
+
+    def assert_modal_secret_untouched(self):
+        self.stored.update.assert_not_called()
+        self.modal.Secret.objects.create.assert_not_called()
+        self.modal.Secret.objects.delete.assert_not_called()
+
+    def test_an_existing_modal_secret_is_replaced_in_place(self):
+        code, out, err = self.renew()
+        self.assertEqual((code, err), (0, ""))
+        self.stored.update.assert_called_once_with({launch.SECRET_KEY: SECRET_VALUE})
+        self.modal.Secret.objects.create.assert_not_called()
+        self.modal.Secret.objects.delete.assert_not_called()
+        self.assertEqual(self.called("delete"), [])
+        self.assertIn("expires in 5 h", out)
+
+    def test_the_first_one_is_created(self):
+        self.stored.hydrate.side_effect = NotFoundError
+        self.assertEqual(self.renew()[0], 0)
+        self.modal.Secret.objects.create.assert_called_once_with(launch.SECRET, {launch.SECRET_KEY: SECRET_VALUE})
+
+    def test_it_outlives_a_launch_of_as_many_hours_by_one(self):
+        self.assertEqual(launch.parse(["secret"]).hours, launch.parse(["launch"]).hours)
+        for argv, lifetime in (([], "18000s"), (["--hours", "24"], "90000s")):
+            self.commands.clear()
+            self.assertEqual(self.renew(*argv)[0], 0)
+            self.assertEqual(self.called("create"), [["42", "--lifetime", lifetime]])
+        for hours in ("0", "25"):
+            with self.subTest(hours=hours), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    launch.parse(["secret", "--hours", hours])
+
+    def test_it_signs_in_with_the_account_profile(self):
+        self.renew()
+        self.renew("--profile", "other")
+        profiles = {command[command.index("-p") + 1] for command in self.commands}
+        self.assertEqual(profiles, {"adb-pablordoricaw-account", "other"})
+
+    def test_a_failed_create_leaves_the_modal_secret_alone_and_shows_no_output(self):
+        whole = json.dumps({"id": "new-id", "secret": SECRET_VALUE})
+        for created in (
+            (1, ""),
+            (1, whole),
+            (0, f"not JSON: {SECRET_VALUE}"),
+            (0, json.dumps(SECRET_VALUE)),
+            (0, json.dumps([SECRET_VALUE])),
+            (0, json.dumps({"secret": SECRET_VALUE})),
+            (0, json.dumps({"id": SECRET_VALUE, "secret": SECRET_VALUE})),
+            (0, json.dumps({"id": "new-id", "secret": {"value": SECRET_VALUE}})),
+            (0, json.dumps({"id": "new-id", "value": SECRET_VALUE})),
+        ):
+            with self.subTest(created=created):
+                self.commands.clear()
+                self.created = created
+                code, _, err = self.renew()
+                self.assertEqual(code, 1)
+                self.assertIn("The Modal Secret hasn't changed", err)
+                self.assert_modal_secret_untouched()
+                # One that was made after all is deleted, if the answer says which it is.
+                self.assertEqual(self.called("delete"), [["42", "new-id"]] if "new-id" in created[1] else [])
+
+    def test_a_failed_store_deletes_the_new_databricks_secret(self):
+        for error in (ModalError(SECRET_VALUE), OSError(SECRET_VALUE), KeyboardInterrupt()):
+            for exists in (True, False):
+                with self.subTest(error=error, exists=exists):
+                    self.commands.clear()
+                    self.stored.hydrate.side_effect = None if exists else NotFoundError
+                    self.stored.update.side_effect = self.modal.Secret.objects.create.side_effect = error
+                    code, _, err = self.renew()
+                    self.assertEqual(code, 1)
+                    self.assertEqual(self.called("delete"), [["42", "new-id"]])
+                    self.assertIn(type(error).__name__, err)
+                    self.assertIn("The new Databricks secret was deleted again", err)
+
+    def test_a_new_secret_that_cannot_be_deleted_is_reported(self):
+        self.stored.update.side_effect = ModalError
+        self.delete_code = 1
+        code, _, err = self.renew()
+        self.assertEqual(code, 1)
+        self.assertIn("couldn't be deleted", err)
+        self.assertIn("expires in 5 h", err)
+
+    def test_without_a_modal_sign_in_no_databricks_secret_is_made(self):
+        self.stored.hydrate.side_effect = AuthError
+        code, _, err = self.renew()
+        self.assertEqual(code, 1)
+        self.assertIn("modal token new", err)
+        self.assertEqual(self.commands, [])
+
+    def test_ctrl_c_while_creating_is_explained(self):
+        self.created = KeyboardInterrupt()
+        code, _, err = self.renew()
+        self.assertEqual(code, 130)
+        self.assertIn("expires by itself", err)
+        self.assert_modal_secret_untouched()
+
+    def test_only_expired_databricks_secrets_are_deleted_and_first(self):
+        now = datetime.now(timezone.utc)
+        self.secrets = [
+            {"id": "expired", "expire_time": (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")},
+            {"id": "expired-in-detail", "expire_time": (now - timedelta(days=1)).isoformat().replace("+00:00", "123Z")},
+            {"id": "active", "expire_time": (now + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")},
+            {"id": "a-moment-ago", "expire_time": (now - timedelta(minutes=1)).isoformat()},
+            {"id": "endless"},
+            {"id": "unreadable", "expire_time": "soon"},
+        ]
+        code, out, _ = self.renew()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.called("delete"), [["42", "expired"], ["42", "expired-in-detail"]])
+        self.assertIn("Deleted 2 expired", out)
+        verbs = [command[3] for command in self.commands if command[2] == "service-principal-secrets"]
+        self.assertEqual(verbs, ["list", "delete", "delete", "create"])
+
+    def test_an_expired_secret_that_stays_does_not_stop_the_renewal(self):
+        self.secrets = [{"id": "expired", "expire_time": "2026-01-01T00:00:00Z"}]
+        self.delete_code = 1
+        code, _, err = self.renew()
+        self.assertEqual(code, 0)
+        self.assertIn("warning", err)
+        self.stored.update.assert_called_once()
 
 
 class SandboxHostTest(unittest.TestCase):
@@ -265,17 +497,18 @@ class SandboxHostTest(unittest.TestCase):
             "HOME": str(self.home),
             "DATABRICKS_HOST": HOST,
             "DATABRICKS_CLIENT_ID": CLIENT_ID,
-            "SANDBOX_HOST_ID": "a" * 32,
+            "SANDBOX_HOST_ID": HOST_ID,
             "SANDBOX_HOST_NAME": "modal-sandbox-host",
-            "SANDBOX_SIGN_IN": "federation",
-            "MODAL_IDENTITY_TOKEN": "modal-token",
+            "DATABRICKS_CLIENT_SECRET": SECRET_VALUE,
         }
         self.commands = []
         self.me = CLIENT_ID
         self.owner = CLIENT_ID
         self.host_status = "online"
         self.level = 0  # the Operator's grant on the session
-        self.sessions = []
+        self.sessions = []  # newest first, as the server lists them
+        self.page_size = 2
+        self.create_answers = True
         self.configured = 0
 
     def fake_run(self, command, **kwargs):
@@ -284,7 +517,10 @@ class SandboxHostTest(unittest.TestCase):
         if command[0] == "ug":
             code = self.configured
         elif command[0] == "omni":
-            answer = {"session_id": "conv_1", "url": HOST, "message_queued": False}
+            created = f"conv_new{len(self.sessions)}"
+            self.sessions.insert(0, {"id": created, "title": "Test", "host_id": HOST_ID, "archived": False})
+            answer = {"session_id": created, "url": HOST, "message_queued": False}
+            code = 0 if self.create_answers else 1
         elif command[1] == "current-user":
             answer = {"userName": self.me}
         elif command[3].endswith("/v1/me"):
@@ -298,10 +534,26 @@ class SandboxHostTest(unittest.TestCase):
             self.level = self.level if keep else asked["level"]
             answer = {"user_id": OPERATOR, "level": self.level}
         elif command[2] == "delete":
-            answer = {"id": "conv_1", "object": "conversation.deleted", "deleted": True}
+            deleted = command[3].rsplit("/", 1)[1]
+            self.sessions = [each for each in self.sessions if each["id"] != deleted]
+            answer = {"id": deleted, "object": "conversation.deleted", "deleted": True}
         elif "/v1/sessions?" in command[3]:
-            answer = {"data": self.sessions, "has_more": False}
+            answer = self.page(parse_qs(urlsplit(command[3]).query))
         return subprocess.CompletedProcess(command, code, json.dumps(answer), "")
+
+    def page(self, query):
+        """GET /v1/sessions as Omnigent 0.27.0 answers it, but with short pages."""
+        self.assertEqual(query["visibility"], ["mine"])
+        self.assertLessEqual(int(query["limit"][0]), 1000)
+        rows = self.sessions
+        if query.get("include_archived") != ["true"]:
+            rows = [each for each in rows if not each.get("archived")]
+        if query.get("kind") != ["any"]:
+            rows = [each for each in rows if not each.get("parent_session_id")]
+        if "after" in query:
+            rows = rows[[each["id"] for each in rows].index(query["after"][0]) + 1 :]
+        data = rows[: self.page_size]
+        return {"data": data, "last_id": data[-1]["id"] if data else None, "has_more": len(rows) > len(data)}
 
     def run_main(self, *argv):
         """Run sandbox_host.py; return its exit code, errors and the exec call."""
@@ -333,30 +585,18 @@ class SandboxHostTest(unittest.TestCase):
             {"PATH": "/bin", "HOME": str(self.home), "DATABRICKS_CONFIG_PROFILE": sandbox_host.PROFILE},
         )
 
-    def test_federation_writes_a_private_profile_that_points_at_the_token(self):
-        self.run_main("run")
-        profile = self.home / ".databrickscfg"
-        token = self.home / ".cloud-agent" / "modal-identity-token"
-        self.assertIn("auth_type = file-oidc", profile.read_text())
-        # databricks-sdk and the CLI read different keys.
-        self.assertIn(f"\noidc_token_filepath = {token}\n", profile.read_text())
-        self.assertIn(f"\ndatabricks_id_token_filepath = {token}\n", profile.read_text())
-        self.assertEqual(token.read_text(), "modal-token")
-        for file in (profile, token):
-            self.assertEqual(file.stat().st_mode & 0o777, 0o600)
-
-    def test_secret_sign_in_writes_an_oauth_profile(self):
-        self.env |= {"SANDBOX_SIGN_IN": "secret", "DATABRICKS_CLIENT_SECRET": "hunter2"}
+    def test_the_secret_goes_into_a_private_oauth_profile(self):
         self.assertEqual(self.run_main("run")[0], 0)
-        profile = (self.home / ".databrickscfg").read_text()
-        self.assertIn("auth_type = oauth-m2m", profile)
-        self.assertIn("client_secret = hunter2", profile)
+        profile = self.home / ".databrickscfg"
+        self.assertIn("auth_type = oauth-m2m", profile.read_text())
+        self.assertIn(f"client_secret = {SECRET_VALUE}", profile.read_text())
+        self.assertEqual(profile.stat().st_mode & 0o777, 0o600)
 
     def test_a_missing_credential_stops_the_host(self):
-        del self.env["MODAL_IDENTITY_TOKEN"]
+        del self.env["DATABRICKS_CLIENT_SECRET"]
         code, err, execute = self.run_main("run")
         self.assertEqual(code, 1)
-        self.assertIn("MODAL_IDENTITY_TOKEN", err)
+        self.assertIn("DATABRICKS_CLIENT_SECRET", err)
         execute.assert_not_called()
 
     def test_the_host_never_starts_as_someone_else(self):
@@ -390,21 +630,87 @@ class SandboxHostTest(unittest.TestCase):
         self.host_status, self.owner = "online", OPERATOR
         self.assertEqual(self.run_main("status")[0], 1)
 
+    def test_a_host_that_is_still_starting_is_not_online(self):
+        # The server may still say "online" for the sandbox that this one replaces.
+        self.set_up_host()
+        sandbox_host_started = self.home / ".cloud-agent" / "host-started"
+        sandbox_host_started.unlink()
+        code, err, _ = self.run_main("status")
+        self.assertEqual((code, err), (1, "error: the Host is still being set up.\n"))
+        self.assertEqual(self.commands, [])
+
+    def share(self, *argv):
+        return self.run_main("session", "--operator", OPERATOR, "--title", "Test", *argv)
+
+    def created(self):
+        return [command for command, _ in self.commands if command[0] == "omni"]
+
+    def grants(self):
+        """The sessions shared, in order."""
+        shared = [command for command, _ in self.commands if command[:3] == ["databricks", "api", "put"]]
+        for command in shared:
+            body = json.loads(command[command.index("--json") + 1])
+            self.assertEqual(body, {"user_id": OPERATOR, "level": 2})
+        return [command[3].split("/")[-2] for command in shared]
+
+    def one(self, session_id, **fields):
+        return {"id": session_id, "title": "Test", "host_id": HOST_ID, "archived": False, **fields}
+
     def test_the_session_is_created_once_and_shared_as_an_editor(self):
         self.set_up_host()
         for _ in range(2):
-            self.assertEqual(self.run_main("session", "--operator", OPERATOR, "--title", "Test")[0], 0)
-        created = [command for command, _ in self.commands if command[0] == "omni"]
-        self.assertEqual(len(created), 1)
-        self.assertIn("a" * 32, created[0])
-        grants = [command for command, _ in self.commands if command[:3] == ["databricks", "api", "put"]]
-        self.assertEqual(len(grants), 2)
-        self.assertIn("/v1/sessions/conv_1/permissions", grants[0][3])
-        body = json.loads(grants[0][grants[0].index("--json") + 1])
-        self.assertEqual(body, {"user_id": OPERATOR, "level": 2})
+            self.assertEqual(self.share()[0], 0)
+        self.assertEqual(len(self.created()), 1)
+        self.assertIn(HOST_ID, self.created()[0])
+        self.assertEqual(self.grants(), ["conv_new0", "conv_new0"])
 
-    def share(self):
-        return self.run_main("session", "--operator", OPERATOR, "--title", "Test")
+    def test_a_replacement_sandbox_shares_the_standing_session(self):
+        self.set_up_host()  # with an empty disk
+        self.sessions = [self.one("conv_other", host_id="b" * 32), self.one("conv_1")]
+        self.assertEqual(self.share()[0], 0)
+        self.assertEqual(self.created(), [])
+        self.assertEqual(self.grants(), ["conv_1"])
+
+    def test_archived_and_sub_agent_sessions_are_not_the_standing_one(self):
+        self.set_up_host()
+        self.sessions = [self.one("conv_1", archived=True), self.one("conv_2", parent_session_id="conv_1")]
+        self.assertEqual(self.share()[0], 0)
+        self.assertEqual(self.grants(), ["conv_new2"])
+        self.assertEqual(self.share()[0], 0)
+        self.assertEqual(self.grants(), ["conv_new2", "conv_new2"])
+
+    def test_with_several_sessions_the_operator_chooses(self):
+        self.set_up_host()
+        self.sessions = [self.one("conv_1"), self.one("conv_2"), self.one("conv_3", archived=True)]
+        code, err, _ = self.share()
+        self.assertEqual(code, 1)
+        self.assertIn("conv_1  Test\nconv_2  Test\n", err)
+        self.assertNotIn("conv_3", err)
+        self.assertIn("agents:sandbox:session -- --id", err)
+        self.assertEqual(self.created() + self.grants(), [])
+
+        self.assertEqual(self.share("--id", "conv_2")[0], 0)
+        self.assertEqual(self.grants(), ["conv_2"])
+        for wrong in ("conv_3", "conv_unknown"):
+            self.assertEqual(self.share("--id", wrong)[0], 1)
+        self.assertEqual(self.created() + self.grants(), ["conv_2"])
+
+    def test_a_session_from_an_interrupted_create_is_used(self):
+        self.set_up_host()
+        self.create_answers = False  # but the server did create it
+        code, err, _ = self.share()
+        self.assertEqual(code, 1)
+        self.assertIn("running this again uses it", err)
+        self.assertEqual(self.share()[0], 0)
+        self.assertEqual(len(self.created()), 1)
+        self.assertEqual(self.grants(), ["conv_new0"])
+
+    def test_a_standing_session_beyond_the_first_page_is_found(self):
+        self.set_up_host()
+        self.sessions = [self.one(f"conv_{n}", host_id="b" * 32) for n in range(5)] + [self.one("conv_ours")]
+        self.assertEqual(self.share()[0], 0)
+        self.assertEqual(self.created(), [])
+        self.assertEqual(self.grants(), ["conv_ours"])
 
     def test_an_existing_manager_becomes_an_editor(self):
         self.set_up_host()
@@ -434,42 +740,54 @@ class SandboxHostTest(unittest.TestCase):
         self.assertIn("another session command", err)
         self.assertEqual(self.commands, [])
 
-    def test_a_deleted_session_is_forgotten(self):
+    def test_a_session_is_deleted_by_its_id(self):
         self.set_up_host()
-        self.share()
         self.assertEqual(self.run_main("delete-session", "conv_1")[0], 0)
         self.assertEqual(self.commands[-1][0][2:4], ["delete", "/api/2.0/omnigent/v1/sessions/conv_1"])
-        self.assertFalse((self.home / ".cloud-agent" / "session-id").exists())
         self.commands.clear()
         self.assertEqual(self.run_main("delete-session", "../hosts")[0], 1)
         self.assertEqual(self.commands, [])
 
-    def test_only_this_hosts_sessions_are_listed(self):
+    def test_all_of_this_hosts_sessions_are_listed_over_several_pages(self):
         self.set_up_host()
         self.sessions = [
-            {"id": "conv_1", "title": "Ours", "host_id": "a" * 32},
-            {"id": "conv_2", "title": "Other", "host_id": "b" * 32},
+            self.one("conv_1", title="Ours"),
+            self.one("conv_2", host_id="b" * 32),
+            self.one("conv_3", host_id="b" * 32),
+            self.one("conv_4", host_id="b" * 32),
+            self.one("conv_5", archived=True),
+            self.one("conv_6", title=None, parent_session_id="conv_1"),
         ]
         with mock.patch("builtins.print") as output:
             self.assertEqual(self.run_main("sessions")[0], 0)
-        output.assert_called_once_with("conv_1  Ours")
+        lines = ["conv_1  Ours", "conv_5  Test (archived)", "conv_6  (no title) (sub-agent)"]
+        self.assertEqual([call.args[0] for call in output.call_args_list], lines)
+        cursors = [parse_qs(urlsplit(command[3]).query).get("after") for command, _ in self.commands]
+        self.assertEqual(cursors, [None, ["conv_2"], ["conv_4"]])
 
-    def test_a_credential_that_would_break_the_profile_is_refused_unprinted(self):
-        for sign_in, name in (("federation", "MODAL_IDENTITY_TOKEN"), ("secret", "DATABRICKS_CLIENT_SECRET")):
-            with self.subTest(name=name):
-                self.env |= {"SANDBOX_SIGN_IN": sign_in, name: "hunter2\nhunter3"}
-                code, err, _ = self.run_main("run")
-                self.assertEqual(code, 1)
-                self.assertNotIn("hunter", err)
+    def test_an_incomplete_list_is_an_error_and_creates_nothing(self):
+        self.set_up_host()
+        stuck = {"data": [], "last_id": "conv_1", "has_more": True}
+        for answer in (stuck, stuck | {"last_id": None}, {"error": "no"}, []):
+            with self.subTest(answer=answer), mock.patch.object(self, "page", lambda query, answer=answer: answer):
+                self.assertEqual(self.run_main("sessions")[0], 1)
+                self.assertEqual(self.share()[0], 1)
+        self.assertEqual(self.created(), [])
+
+    def test_a_secret_that_would_break_the_profile_is_refused_unprinted(self):
+        self.env["DATABRICKS_CLIENT_SECRET"] = "hunter2\nhunter3"
+        code, err, _ = self.run_main("run")
+        self.assertEqual(code, 1)
+        self.assertNotIn("hunter", err)
 
     def test_an_error_that_repeats_the_credential_is_logged_without_it(self):
         def refuse(command, **kwargs):
-            return subprocess.CompletedProcess(command, 1, "", "bad token: modal-token")
+            return subprocess.CompletedProcess(command, 1, "", f"bad secret: {SECRET_VALUE}")
 
         with mock.patch.object(self, "fake_run", refuse):
             code, err, _ = self.run_main("run")
         self.assertEqual(code, 1)
-        self.assertIn("bad token: ***", err)
+        self.assertIn("bad secret: ***", err)
 
 
 class TokenTest(unittest.TestCase):
@@ -481,7 +799,7 @@ import os, pathlib
 class Config:
     def __init__(self, profile):
         assert profile == "sp-cloud-agents"
-        assert not {"DATABRICKS_HOST", "DATABRICKS_CLIENT_SECRET", "MODAL_IDENTITY_TOKEN"} & set(os.environ)
+        assert not {"DATABRICKS_HOST", "DATABRICKS_CLIENT_SECRET"} & set(os.environ)
     def authenticate(self):
         token = (pathlib.Path.home() / "current-token").read_text()
         if token.startswith("refused"):
@@ -521,7 +839,7 @@ class Config:
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, f"{current}\n", ""))
 
     def test_credentials_in_the_environment_are_not_used(self):
-        result = self.ug("current", DATABRICKS_HOST=HOST, DATABRICKS_CLIENT_SECRET="x", MODAL_IDENTITY_TOKEN="x")
+        result = self.ug("current", DATABRICKS_HOST=HOST, DATABRICKS_CLIENT_SECRET="x")
         self.assertEqual((result.returncode, result.stdout), (0, "current\n"))
 
     def test_a_refusal_fails_without_printing_the_credential(self):
