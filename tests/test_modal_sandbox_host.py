@@ -113,10 +113,9 @@ class LaunchTest(unittest.TestCase):
         modal = fake_modal()
         self.run_launch("launch", modal=modal)
         env = modal.Sandbox.create.call_args.kwargs["env"]
-        self.assertEqual(
-            set(env),
-            {"DATABRICKS_HOST", "DATABRICKS_CLIENT_ID", "SANDBOX_HOST_ID", "SANDBOX_HOST_NAME", "SANDBOX_SIGN_IN"},
-        )
+        databricks = {"DATABRICKS_HOST", "DATABRICKS_CLIENT_ID"}
+        sandbox = {"SANDBOX_HOST_ID", "SANDBOX_HOST_NAME", "SANDBOX_SIGN_IN", "SANDBOX_GITHUB_SECRET"}
+        self.assertEqual(set(env), databricks | sandbox)
         self.assertNotIn(OPERATOR, json.dumps(env))
 
     def test_secret_sign_in_names_the_modal_secret(self):
@@ -153,6 +152,16 @@ class LaunchTest(unittest.TestCase):
     def test_the_host_id_is_stable_and_what_omnigent_accepts(self):
         self.assertEqual(launch.host_id(HOST), launch.host_id(HOST))
         self.assertRegex(launch.host_id(HOST), r"^[0-9a-f]{32}$")
+
+    def test_the_github_secret_is_passed_by_name(self):
+        for argv, name in (([], launch.GITHUB_SECRET), (["--github-secret", "a.b.c-d"], "a.b.c-d")):
+            modal = fake_modal()
+            self.assertEqual(self.run_launch("launch", *argv, modal=modal)[0], 0)
+            self.assertEqual(modal.Sandbox.create.call_args.kwargs["env"]["SANDBOX_GITHUB_SECRET"], name)
+        for wrong in ("name", "a.b.c.d", "a.b.--help me"):
+            with self.subTest(wrong=wrong), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    launch.parse(["launch", "--github-secret", wrong])
 
     def test_a_lifetime_beyond_modals_limit_is_rejected(self):
         for hours in ("0", "25"):
@@ -365,6 +374,14 @@ class SandboxHostTest(unittest.TestCase):
         self.assertIn("warning", err)
         execute.assert_called_once()
 
+    def test_the_github_secrets_name_is_kept_but_the_secret_is_not_read(self):
+        self.env["SANDBOX_GITHUB_SECRET"] = "a.b.c"
+        code, _, execute = self.run_main("run")
+        self.assertEqual(code, 0)
+        self.assertEqual(sandbox_host.github_secret_file(self.home).read_text(), "a.b.c\n")
+        self.assertFalse([command for command, _ in self.commands if "secrets-uc" in command])
+        self.assertNotIn("SANDBOX_GITHUB_SECRET", execute.call_args.args[2])
+
     def test_status_needs_the_service_principal_to_own_an_online_host(self):
         self.set_up_host()
         self.assertEqual(self.run_main("status")[0], 0)
@@ -512,6 +529,187 @@ class Config:
         result = self.ug("refused hunter2")
         self.assertEqual((result.returncode, result.stdout), (1, ""))
         self.assertEqual(result.stderr, "error: no Databricks token: invalid_client: refused ***\n")
+
+
+class GitHubAccessTest(unittest.TestCase):
+    """The real gh wrapper and github_access.py, with the Databricks CLI and gh faked."""
+
+    # In two parts, so that secret scanners don't take it for a real one.
+    TOKEN = "github_" + "pat_hunter2"
+    # Both fakes record how they were called. The CLI answers with what the test put in `answer`.
+    CLI = """printf '%s\\n' "$*" >> "$HOME/calls"
+[ -f "$HOME/refuse" ] && { cat "$HOME/refuse" >&2; exit 1; }
+cat "$HOME/answer"
+"""
+    GH = """printf 'gh %s\\n' "$*" >> "$HOME/calls"
+printf '%s' "$GH_TOKEN" > "$HOME/seen"
+"""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.home = Path(temporary.name)
+        self.opt = self.home / "opt"
+        for directory in ("venv/bin", "gh/bin", "cloud-agent"):
+            (self.opt / directory).mkdir(parents=True)
+        (self.home / "bin").mkdir()
+        self.script(self.opt / "venv" / "bin" / "python", f'exec "{sys.executable}" -B "$@"')
+        self.script(self.opt / "gh" / "bin" / "gh", self.GH)
+        self.script(self.home / "bin" / "databricks", self.CLI)
+        shutil.copy(SPIKE / "sandbox_host.py", self.opt / "cloud-agent")
+        for name, to in (("github_access.py", self.opt / "cloud-agent" / "github_access.py"), ("gh", self.home / "gh")):
+            to.write_text((SPIKE / name).read_text().replace("/opt/", f"{self.opt}/"))
+            to.chmod(0o755)
+        name = sandbox_host.github_secret_file(self.home)
+        name.parent.mkdir()
+        name.write_text("a.b.c\n")
+        self.answer(effective_value=self.TOKEN)
+
+    def script(self, path, body):
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+
+    def answer(self, **secret):
+        (self.home / "answer").write_text(json.dumps({"full_name": "a.b.c", **secret}))
+
+    def execute(self, *command, stdin=""):
+        # What Codex gives its commands: no DATABRICKS_CONFIG_PROFILE.
+        env = {"HOME": str(self.home), "PATH": f"{self.home / 'bin'}:/usr/bin:/bin"}
+        return subprocess.run(command, input=stdin, capture_output=True, text=True, env=env)
+
+    def credential(self, operation="get", protocol="https", host="github.com"):
+        helper = [self.opt / "venv" / "bin" / "python", self.opt / "cloud-agent" / "github_access.py", "credential"]
+        return self.execute(*helper, operation, stdin=f"protocol={protocol}\nhost={host}\n\n")
+
+    def calls(self):
+        calls = self.home / "calls"
+        return calls.read_text().splitlines() if calls.exists() else []
+
+    def test_git_gets_the_token_over_the_credential_protocol(self):
+        result = self.credential()
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(result.stdout, f"username=x-access-token\npassword={self.TOKEN}\n")
+        self.assertEqual(self.calls(), ["secrets-uc get-secret a.b.c --include-value -p sp-cloud-agents -o json"])
+
+    def test_other_hosts_and_http_get_nothing(self):
+        wrong = [("http", "github.com"), ("https", "example.com"), ("https", "github.com.example.com")]
+        wrong += [("https", "gist.github.com"), ("https", "github.com:8443"), ("ssh", "github.com"), ("", "")]
+        for protocol, host in wrong:
+            with self.subTest(protocol=protocol, host=host):
+                result = self.credential(protocol=protocol, host=host)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        self.assertEqual(self.calls(), [])
+
+    def test_git_storing_or_erasing_does_nothing(self):
+        for operation in ("store", "erase"):
+            result = self.credential(operation)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        self.assertEqual(self.calls(), [])
+
+    def test_a_trailing_newline_in_the_secret_is_dropped(self):
+        for ending in ("\n", "\r\n"):
+            self.answer(effective_value=self.TOKEN + ending)
+            self.assertIn(f"password={self.TOKEN}\n", self.credential().stdout)
+
+    def test_gh_gets_the_token_only_in_its_environment(self):
+        result = self.execute(self.home / "gh", "pr", "create", "--title", "two words")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        self.assertEqual((self.home / "seen").read_text(), self.TOKEN)
+        self.assertEqual(self.calls()[-1], "gh pr create --title two words")
+
+    def test_ghs_help_and_version_need_no_token(self):
+        for arguments in (["auth", "token", "--help"], ["--version"]):
+            self.assertEqual(self.execute(self.home / "gh", *arguments).returncode, 0)
+            self.assertEqual((self.home / "seen").read_text(), "")
+        self.assertEqual(self.calls(), ["gh auth token --help", "gh --version"])
+
+    def test_the_token_reaches_no_argument_or_file(self):
+        self.credential()
+        self.execute(self.home / "gh", "pr", "list")
+        holding = {path.name for path in self.home.rglob("*") if path.is_file() and self.TOKEN in path.read_text()}
+        # The two files are the fakes' own: the stored secret, and what gh saw.
+        self.assertEqual(holding, {"answer", "seen"})
+
+    def test_every_use_fetches_the_current_token(self):
+        self.credential()
+        self.answer(effective_value="replaced")
+        self.assertIn("password=replaced\n", self.credential().stdout)
+
+    def test_a_refused_secret_is_a_clear_error_and_git_does_not_prompt(self):
+        (self.home / "refuse").write_text("Error: PERMISSION_DENIED")
+        git = self.credential()
+        self.assertEqual((git.returncode, git.stdout), (1, "quit=1\n"))
+        gh = self.execute(self.home / "gh", "pr", "list")
+        self.assertEqual((gh.returncode, gh.stdout), (1, ""))
+        for error in (git.stderr, gh.stderr):
+            self.assertIn("a.b.c", error)
+            self.assertIn("READ SECRET", error)
+            self.assertIn("PERMISSION_DENIED", error)
+        self.assertFalse((self.home / "seen").exists())
+
+    def test_a_secret_that_is_not_a_token_is_refused_unprinted(self):
+        for secret in ({}, {"effective_value": ""}, {"effective_value": f"{self.TOKEN}\nhost=example.com"}):
+            with self.subTest(secret=secret):
+                self.answer(**secret)
+                result = self.credential()
+                self.assertEqual((result.returncode, result.stdout), (1, "quit=1\n"))
+                self.assertNotIn("hunter2", result.stderr)
+        (self.home / "answer").write_text(f"not JSON: {self.TOKEN}")
+        result = self.credential()
+        self.assertEqual((result.returncode, result.stdout), (1, "quit=1\n"))
+        self.assertNotIn("hunter2", result.stderr)
+
+    def test_an_error_that_repeats_a_token_is_shown_without_it(self):
+        tokens = [self.TOKEN, *("gh" + kind + "_hunter2" for kind in "pousr")]
+        (self.home / "refuse").write_text(f"Error: PERMISSION_DENIED for {' '.join(tokens)}, ask the owner")
+        git, gh = self.credential(), self.execute(self.home / "gh", "pr", "list")
+        self.assertEqual((git.returncode, git.stdout), (1, "quit=1\n"))
+        self.assertEqual((gh.returncode, gh.stdout), (1, ""))
+        for error in (git.stderr, gh.stderr):
+            self.assertNotIn("hunter2", error)
+            self.assertIn("PERMISSION_DENIED for github_pat_*** ghp_***", error)
+            self.assertIn(", ask the owner", error)
+
+    def test_a_malformed_response_is_a_clear_error_for_git_and_gh(self):
+        shapes = [None, [self.TOKEN], self.TOKEN, 1]
+        shapes += [{"effective_value": value} for value in (None, 1, [self.TOKEN], {"value": self.TOKEN})]
+        for shape in shapes:
+            with self.subTest(shape=shape):
+                (self.home / "answer").write_text(json.dumps(shape))
+                git, gh = self.credential(), self.execute(self.home / "gh", "pr", "list")
+                self.assertEqual((git.returncode, git.stdout), (1, "quit=1\n"))
+                self.assertEqual((gh.returncode, gh.stdout), (1, ""))
+                for error in (git.stderr, gh.stderr):
+                    self.assertEqual(error, "error: a.b.c is empty or doesn't hold a GitHub token.\n")
+        self.assertFalse((self.home / "seen").exists())
+
+    def test_a_read_that_hangs_is_a_clear_error_for_git_and_gh(self):
+        with mock.patch.dict("sys.modules", {"sandbox_host": sandbox_host}):
+            access = load("github_access")
+        hang = subprocess.TimeoutExpired("databricks", access.TIMEOUT_S, output=self.TOKEN, stderr=self.TOKEN)
+        for argv, answer in ((["credential", "get"], "quit=1\n"), (["gh", "pr", "list"], "")):
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                self.subTest(argv=argv),
+                mock.patch.dict(os.environ, {"HOME": str(self.home)}),
+                mock.patch.object(sandbox_host.subprocess, "run", side_effect=hang) as run,
+                mock.patch.object(access.os, "execve") as execute,
+                mock.patch("sys.stdin", io.StringIO("protocol=https\nhost=github.com\n\n")),
+                contextlib.redirect_stdout(out),
+                contextlib.redirect_stderr(err),
+            ):
+                self.assertEqual(access.main(argv), 1)
+                self.assertEqual(run.call_args.kwargs["timeout"], access.TIMEOUT_S)
+                self.assertEqual(out.getvalue(), answer)
+                self.assertIn("took over 30 s", err.getvalue())
+                self.assertNotIn("hunter2", err.getvalue())
+                execute.assert_not_called()
+
+    def test_a_sandbox_without_a_secrets_name_says_so(self):
+        sandbox_host.github_secret_file(self.home).unlink()
+        result = self.credential()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("without a GitHub secret's name", result.stderr)
 
 
 if __name__ == "__main__":

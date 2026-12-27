@@ -1,0 +1,3 @@
+#!/bin/sh
+# Runs the real gh with the agent's GitHub token, for this one process.
+exec /opt/venv/bin/python /opt/cloud-agent/github_access.py gh "$@"

@@ -21,6 +21,7 @@ this machine: nothing of the Operator's goes into the sandbox.
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import uuid
@@ -33,6 +34,7 @@ NAME = "modal-sandbox-host"
 SERVICE_PRINCIPAL = "sp-cloud-agents"
 SECRET = "sp-cloud-agents-oauth"
 SECRET_KEY = "DATABRICKS_CLIENT_SECRET"
+GITHUB_SECRET = "adb_ixian_forge.agent_secrets.gh-pat-test"
 
 MAX_HOURS = 24  # Modal's limit
 CPU = 2.0
@@ -142,6 +144,7 @@ def launch(modal, args):
         "SANDBOX_HOST_ID": host_id(host),
         "SANDBOX_HOST_NAME": NAME,
         "SANDBOX_SIGN_IN": args.sign_in,
+        "SANDBOX_GITHUB_SECRET": args.github_secret,
     }
     secrets = []
     if args.sign_in == "secret":
@@ -244,6 +247,12 @@ def hours(text):
     return value
 
 
+def secret_name(text):
+    if not re.fullmatch(r"[\w-]+(\.[\w-]+){2}", text):
+        raise argparse.ArgumentTypeError("must be a full name: <catalog>.<schema>.<secret>")
+    return text
+
+
 def parse(argv):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--profile", default="adb-ixian-forge", help="the Operator's Databricks CLI profile")
@@ -255,6 +264,12 @@ def parse(argv):
     start.add_argument("--hours", type=hours, default=4, help="the sandbox's lifetime (default 4, at most 24)")
     start.add_argument("--sign-in", choices=["federation", "secret"], default="federation")
     start.add_argument("--secret-name", default=SECRET, help="the Modal Secret for --sign-in secret")
+    start.add_argument(
+        "--github-secret",
+        type=secret_name,
+        default=GITHUB_SECRET,
+        help="the Unity Catalog secret with the agent's GitHub token (its name, never the token)",
+    )
     start.set_defaults(function=launch)
 
     store = commands.add_parser("store-secret")

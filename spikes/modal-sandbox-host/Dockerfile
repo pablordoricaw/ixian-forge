@@ -21,7 +21,18 @@ RUN python3 -m venv /opt/ug \
 
 # A wrapper takes the name `ug`, so every caller gets a token source (see the file).
 COPY ug /usr/local/bin/ug
-COPY sandbox_host.py /opt/cloud-agent/sandbox_host.py
+COPY sandbox_host.py github_access.py /opt/cloud-agent/
 RUN chmod 755 /usr/local/bin/ug && ug --version
+
+# gh gets a wrapper too, and git a credential helper: both fetch the agent's token when used.
+# The empty helper drops the base image's own for github.com. `.invalid` can never be a
+# real address, so GitHub links the agent's commits to nobody.
+RUN mkdir -p /opt/gh/bin && mv /usr/local/bin/gh /opt/gh/bin/gh
+COPY gh /usr/local/bin/gh
+RUN chmod 755 /usr/local/bin/gh \
+ && git config --system --add credential.https://github.com.helper "" \
+ && git config --system --add credential.https://github.com.helper "!/opt/venv/bin/python /opt/cloud-agent/github_access.py credential" \
+ && git config --system user.name "ixian-forge Cloud Agent" \
+ && git config --system user.email "cloud-agent@ixian-forge.invalid"
 
 WORKDIR /root

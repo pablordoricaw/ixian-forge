@@ -63,7 +63,7 @@ def without_credentials(text):
         credentials.append((home / ".cloud-agent" / "modal-identity-token").read_text())
     for credential in filter(None, credentials):
         text = text.replace(credential, "***")
-    return text
+    return re.sub(r"(github_pat_|gh[pousr]_)[A-Za-z0-9_]+", r"\1***", text)
 
 
 def write_profile(env, home):
@@ -103,6 +103,11 @@ def write_profile(env, home):
     return host, client_id
 
 
+def github_secret_file(home):
+    """Holds the name of the Unity Catalog secret with the GitHub token, never the token."""
+    return home / ".cloud-agent" / "github-secret-name"
+
+
 def write_omnigent_config(home, host, host_id, host_name):
     """The Host's fixed identity, the server, and Codex through ug."""
     config = {
@@ -125,12 +130,17 @@ def clean_environment(env):
     return {**kept, "DATABRICKS_CONFIG_PROFILE": PROFILE}
 
 
-def databricks(*args, body=None):
+def databricks(*args, body=None, timeout=None):
     """Run the Databricks CLI as the profile and return its JSON."""
     command = ["databricks", *args, "-p", PROFILE, "-o", "json"]
     if body is not None:
         command += ["--json", json.dumps(body)]
-    result = subprocess.run(command, capture_output=True, text=True, env=clean_environment(os.environ))
+    try:
+        result = subprocess.run(
+            command, capture_output=True, text=True, env=clean_environment(os.environ), timeout=timeout
+        )
+    except subprocess.TimeoutExpired:
+        raise SandboxHostError(f"databricks {' '.join(args[:2])} took over {timeout} s.") from None
     if result.returncode != 0:
         raise SandboxHostError(f"databricks {' '.join(args[:2])} failed: {without_credentials(result.stderr.strip())}")
     try:
@@ -165,6 +175,10 @@ def run():
     home = Path.home()
     host, client_id = write_profile(os.environ, home)
     write_omnigent_config(home, host, os.environ["SANDBOX_HOST_ID"], os.environ["SANDBOX_HOST_NAME"])
+    # A file, because Omnigent strips unknown variables from the sessions it starts. The
+    # secret is first read when git or gh needs it, so a missing one doesn't stop the Host.
+    if os.environ.get("SANDBOX_GITHUB_SECRET"):
+        write_private(github_secret_file(home), os.environ["SANDBOX_GITHUB_SECRET"] + "\n")
     env = clean_environment(os.environ)
     require_service_principal(client_id)
     print("Signed in to Databricks as the service principal.", flush=True)

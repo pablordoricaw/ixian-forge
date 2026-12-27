@@ -1,6 +1,8 @@
 # Modal Sandbox Host (spike)
 
-A throwaway experiment for [#20](https://github.com/pablordoricaw/ixian-forge/issues/20): a self-managed Modal sandbox that runs `omni host` against the workspace's Omnigent server, signed in as `sp-cloud-agents`. It is outside the Terraform on purpose. **Only sign-in and the sandbox's start have worked live** (2026-12-27), with the OAuth secret. Federation failed, and Omnigent refused `sp-cloud-agents` while it had only Consumer access ("This API is disabled for users without the workspace-access entitlement"). The rest has run only against a fake workspace; see [what is unproven](#unproven-until-a-live-run).
+A throwaway experiment for [#20](https://github.com/pablordoricaw/ixian-forge/issues/20): a self-managed Modal sandbox that runs `omni host` against the workspace's Omnigent server, signed in as `sp-cloud-agents`. It is outside the Terraform on purpose.
+
+**Live status (2026-12-27):** it works from the phone, signed in with the OAuth secret. The Host is online as `sp-cloud-agents`, and Codex answered from the mobile app with both laptops off, after 90 minutes idle. The gateway usage table (`system.ai_gateway.usage`) and Unified Tracing recorded its calls as `sp-cloud-agents`. Federation failed. Opening a PR has run only against a fake workspace and a fake GitHub; see [what is unproven](#unproven-until-a-live-run).
 
 | File | What it is |
 |---|---|
@@ -8,6 +10,7 @@ A throwaway experiment for [#20](https://github.com/pablordoricaw/ixian-forge/is
 | [Dockerfile](Dockerfile) | Omnigent's host image, pinned to 0.27.0, plus `ug`, the Databricks CLI and `databricks-sdk` |
 | [sandbox_host.py](sandbox_host.py) | The sandbox's main process: signs in, sets up Codex, then becomes `omni host` |
 | [ug](ug) | Wrapper that gives `ug` a token for a service principal |
+| [github_access.py](github_access.py), [gh](gh) | git's credential helper and a `gh` wrapper, which fetch the agent's GitHub token when it is used |
 
 **What is pinned:** the base image by digest, and what the Dockerfile adds directly by version, commit or checksum. The Python packages those pull in are not: pip picks them when the image is built, so two builds can differ.
 
@@ -69,6 +72,22 @@ databricks account service-principal-secrets create "$SP_ID" --lifetime 18000s \
 
 Then launch with `--sign-in secret`.
 
+`store-secret` doesn't overwrite. When the secret has expired, stop the sandbox and run `uvx modal secret delete sp-cloud-agents-oauth` **before** creating a new one, or the new one is lost. The expired one stays listed in Databricks until you delete it, as in [Clean up](#clean-up).
+
+### The agent's GitHub token
+
+git and `gh` use a fine-grained personal access token (PAT) that the Operator made by hand, for one throwaway repo: [ixian-forge-cloud-agents-test](https://github.com/pablordoricaw/ixian-forge-cloud-agents-test), with read and write access to contents and pull requests, for 7 days. It is in the Unity Catalog secret `adb_ixian_forge.agent_secrets.gh-pat-test`, with `READ SECRET` granted by hand to `sp-cloud-agents`. Neither is in Terraform, because both go away with the spike. To use another secret, launch with `--github-secret <catalog>.<schema>.<secret>`.
+
+This shows the secret and its grant, not its value:
+
+```sh
+databricks secrets-uc get-secret adb_ixian_forge.agent_secrets.gh-pat-test -p adb-ixian-forge -o json | jq .full_name
+databricks api get /api/2.1/unity-catalog/permissions/secret/adb_ixian_forge.agent_secrets.gh-pat-test \
+  -p adb-ixian-forge | jq -c '[.privilege_assignments[].privileges]'
+```
+
+The token is fetched each time git or `gh` needs it, so a replaced one works at once. If it can't be read, the Host still starts, and git or `gh` says why.
+
 ## Run it
 
 ```sh
@@ -105,7 +124,31 @@ databricks api get /api/2.0/omnigent/v1/hosts -p adb-ixian-forge | jq -r '.hosts
 
 If either check fails, stop and record the outcome on #20.
 
+The mobile app hides shared sessions by default. To see this one, open the filter menu and tick **Others** under **Owner**.
+
 Omnigent 0.27.0 has no CLI command for sharing. The script uses the documented REST call, `PUT /v1/sessions/{id}/permissions` with level 2 (edit).
+
+## Check that the agent can open a PR
+
+1. Launch a sandbox with an image from after this was added. A running one has to be stopped first.
+2. Start a new session, because a new sandbox has none of the old one's files: `sandbox-host session --title "Cloud Agent PR test"`.
+3. From the phone, send:
+
+   > Clone https://github.com/pablordoricaw/ixian-forge-cloud-agents-test into this directory. On a new branch called `agent/hello`, add a file `hello.md` with one line saying that a Cloud Agent wrote it, and commit it. Push that branch and open a pull request against `main` with `gh pr create`. Don't push to `main` and don't merge the pull request. Give me its link.
+
+4. Approve what needs the network. Codex's own sandbox has none, so it asks. Expect at least three requests: `git clone`, `git push` and `gh pr create`. Editing and committing need none. Codex may first try a command without asking, see it fail, and then ask.
+
+   Each request reads "Codex wants to run" and then the command, such as `/bin/bash -lc 'cd ixian-forge-cloud-agents-test && git push -u origin agent/hello'`, with a reason. An approved command runs once, outside Codex's sandbox. **Read it before approving, and don't choose the option that remembers it**: that also approves later commands that start the same way, such as any `git push`.
+5. It passes if the PR is there, from `agent/hello`, and `main` hasn't changed:
+
+   ```sh
+   gh pr list -R pablordoricaw/ixian-forge-cloud-agents-test --json number,headRefName,author,commits \
+     --jq '.[] | {number, headRefName, opened_by: .author.login, commit_authors: [.commits[].authors[].name]}'
+   ```
+
+**Who it looks like:** the commits are by "ixian-forge Cloud Agent", at an address that can't exist. GitHub still shows the push and the PR as the PAT owner's, so as the Operator's. Only a separate GitHub identity for agents would change that.
+
+The repo is public, so cloning it needs no token. The push and the PR show that the token works.
 
 ## What is in the sandbox
 
@@ -115,9 +158,14 @@ No Operator credential. The Operator's Omnigent user ID, an email address, is pa
 |---|---|---|
 | Modal identity token (federation) | `~/.cloud-agent/modal-identity-token`, and the sandbox's initial environment | 48 hours, **even after the sandbox stops**, until the policy is deleted |
 | OAuth client secret (fallback) | `~/.databrickscfg`, and the sandbox's initial environment | The lifetime set above, or until deleted |
+| GitHub PAT | Not stored. In the memory of the git or `gh` command that uses it | Until it expires or is revoked, for the one test repo |
 | Databricks access tokens | Memory, and possibly tool caches | About an hour |
 
 Anything the agent runs can read all of these and act as `sp-cloud-agents`. Egress is open.
+
+The scripts never print the PAT, and the credential helper gives it only to `https://github.com`. The agent can still reveal it, for example with `gh auth token`, `git credential fill` or by reading the secret itself. What a command prints goes into the chat history and Unified Tracing. If that happens, revoke the PAT. Its narrow scope and short life are the real protection. The repo limit covers writing: like any GitHub login, the PAT can also read public repos.
+
+Error messages from git and `gh` can include the workspace URL, so check what the agent writes in a public PR.
 
 ## Clean up
 
@@ -153,16 +201,32 @@ Keep this order: only `sp-cloud-agents` can delete its sessions, so that comes b
    uvx modal secret delete sp-cloud-agents-oauth
    ```
 
+6. **Remove the agent's GitHub access.** Revoke the PAT first, in GitHub under Settings > Developer settings > Personal access tokens > Fine-grained tokens. Then remove the grant and the secret:
+
+   ```sh
+   sp="$(databricks service-principals list -p adb-ixian-forge \
+     --filter 'displayName eq "sp-cloud-agents"' -o json | jq -r '.[0].applicationId')"
+   databricks api patch /api/2.1/unity-catalog/permissions/secret/adb_ixian_forge.agent_secrets.gh-pat-test \
+     -p adb-ixian-forge --json "{\"changes\": [{\"principal\": \"$sp\", \"remove\": [\"READ_SECRET\"]}]}"
+   databricks secrets-uc delete-secret adb_ixian_forge.agent_secrets.gh-pat-test -p adb-ixian-forge
+   ```
+
+   Last, delete the test repo, which deletes the PR too. `gh` needs the `delete_repo` scope for this (`gh auth refresh -s delete_repo`):
+
+   ```sh
+   gh repo delete pablordoricaw/ixian-forge-cloud-agents-test
+   ```
+
 A stopped App doesn't come back. The next `policy` or `launch` makes a new one with a new ID, which needs a new policy. Omnigent 0.27.0 has no call to delete a Host, so the server keeps an offline entry that only `sp-cloud-agents` sees.
 
 ## Unproven until a live run
 
-- The hosted Omnigent server accepts a service principal once it has Workspace access, and keeps the Host connected past the first hour
-- `sp-cloud-agents` can read the published Coding Agent Configuration, so that `ug configure` works
-- `sp-cloud-agents` can list the GPT models in `system.ai`. If it sees none, `ug` says Codex's "gateway endpoint" is unavailable, whatever the grants on our own models
-- Codex gets its tokens through the `ug` wrapper inside an Omnigent session
-- An editor can send messages from the mobile app, and Codex's approval prompts can be answered there
+- `sp-cloud-agents` can read the PAT: the grant is there, but nothing has used it
+- The PAT's permissions are enough for `git push` and `gh pr create`
+- Codex's approval requests can be answered from the mobile app: no earlier task needed one
+- `sp-cloud-agents` can delete its sessions on the hosted server
+- Databricks accepts a Modal token matched on `app_id`: it refused the token for its lifetime before that mattered
 
 ## Next steps, not part of this
 
-Replacing the sandbox on a schedule without a laptop, the agent GitHub credential and PR flow, and any Terraform.
+Replacing the sandbox on a schedule without a laptop, a lasting GitHub identity for agents (#10), a sign-in without a Databricks secret in the sandbox, and any Terraform.
