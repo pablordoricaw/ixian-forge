@@ -134,7 +134,7 @@ A preview's settings v2 key comes from the settings metadata endpoint, which lis
 databricks api get /api/2.1/accounts/<account id>/settings-metadata -p adb-pablordoricaw-account
 ```
 
-The OAuth secret of `sp-cloud-agents` is not created in Terraform, so no credential ever lands in state.
+The OAuth secret of `sp-cloud-agents` is not created in Terraform, so no credential ever lands in state. `mise run agents:sandbox:secret` creates a short-lived one ([the Modal Sandbox Host](../agents/modal-sandbox-host/README.md)).
 
 The first plan after the `metastore` module was added imports the metastore and should show one change to it: `owner` to `metastore-admins`. If it shows any other attribute of `databricks_metastore.this` changing, don't apply: declare the value the metastore reports instead (ADR-0006).
 
@@ -385,7 +385,7 @@ Workspace access is what lets `sp-cloud-agents` use Omnigent. The account root a
 
 Terraform owns all of the principal's entitlements, so the next apply undoes one added by hand.
 
-The `agent_secrets` schema starts empty, so `sp-cloud-agents` can't read any secret yet. `READ SECRET` has to go on each secret: Databricks refused it on the schema with "Privilege READ SECRET is not applicable to this entity", though the metastore is on the current privilege model, 1.0 (checked 2026-12-27). The [Databricks docs](https://learn.microsoft.com/en-us/azure/databricks/data-governance/unity-catalog/manage-privileges/privileges) say a schema grant works.
+The `agent_secrets` schema starts empty, and Terraform grants no secret in it yet. `READ SECRET` has to go on each secret: Databricks refused it on the schema with "Privilege READ SECRET is not applicable to this entity", though the metastore is on the current privilege model, 1.0 (checked 2026-12-27). The [Databricks docs](https://learn.microsoft.com/en-us/azure/databricks/data-governance/unity-catalog/manage-privileges/privileges) say a schema grant works.
 
 Put only secrets meant for Cloud Agents in `agent_secrets`. The Gemini key stays in `models`, where they have no `READ SECRET`. Secret values are never in Terraform, which would keep them in state: the Operator stores them by hand.
 
@@ -399,9 +399,9 @@ mise run workspace:apply
 
 #### Store a secret for Cloud Agents
 
-**Untested:** no secret is stored yet, so this workspace hasn't accepted a `READ SECRET` grant on one. If it refuses, record that on #10.
+No lasting credential is stored yet (#10). `READ SECRET` on a single secret does work here: it was granted by hand on a test secret, and an agent signed in as `sp-cloud-agents` then read it (2026-12-27). The Terraform grant below hasn't been applied yet.
 
-The first secret will be the agents' GitHub credential. Store it by hand before adding its grant, because a grant on a missing secret fails. `read` keeps the value off the screen and out of the shell history:
+The first secret will be the agents' GitHub credential. Store it by hand before adding its grant, because a grant on a missing secret fails. The [Modal Sandbox Host](../agents/modal-sandbox-host/README.md) looks for it under this name. `read` keeps the value off the screen and out of the shell history:
 
 ```sh
 read -rs token   # paste the credential, then press Enter
@@ -428,7 +428,7 @@ Add `databricks_grant.github_credential_read` to the list in the module's `outpu
 "adb_ixian_forge.agent_secrets.github_credential" = tolist(["READ_SECRET"])
 ```
 
-Then plan and apply. From then on, a fresh setup must store the secret after creating the schemas and before the full apply, like [the Gemini key](#the-service-account-key).
+`tests/test_cloud_agents_grants.py` fails if a grant is missing from that output. Then plan and apply. From then on, a fresh setup must store the secret after creating the schemas and before the full apply, like [the Gemini key](#the-service-account-key).
 
 #### Check the access
 
@@ -476,7 +476,7 @@ The next apply puts them back unless the block is gone too. A secret that an age
 
 ### The Databricks Sandbox preview
 
-The Databricks Sandbox preview isn't declared yet (issue #12). Azure [lists `eastus2` as a Sandbox region](https://learn.microsoft.com/en-us/azure/databricks/resources/feature-region-support), but the settings metadata doesn't list the preview for this workspace, and its key, `lakebox`, is refused (checked December 2026):
+The Databricks Sandbox preview isn't declared yet (issue #12), so Cloud Agents run on Modal (ADR-0008). Azure [lists `eastus2` as a Sandbox region](https://learn.microsoft.com/en-us/azure/databricks/resources/feature-region-support), but the settings metadata doesn't list the preview for this workspace, and its key, `lakebox`, is refused (checked December 2026):
 
 ```sh
 databricks api get /api/2.1/settings/lakebox -p adb-ixian-forge

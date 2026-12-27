@@ -52,9 +52,9 @@ resource "databricks_grant" "model_service_execute" {
   privileges    = ["EXECUTE"]
 }
 
-# Reading a secret also needs READ_SECRET, which isn't granted yet because no
-# secret exists. It has to go on each secret: Databricks refused it on this
-# schema with "Privilege READ SECRET is not applicable to this entity"
+# Reading a secret also needs READ_SECRET, which isn't granted here yet because
+# no lasting secret exists. It has to go on each secret: Databricks refused it on
+# this schema with "Privilege READ SECRET is not applicable to this entity"
 # (2026-12-27), though its docs allow that. infra/README.md has the grant to add
 # here once a secret is stored.
 resource "databricks_grant" "agent_secrets_use" {

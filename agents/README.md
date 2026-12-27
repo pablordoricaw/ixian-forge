@@ -1,6 +1,6 @@
 # Agents
 
-Agent-facing configuration: what the [Coding Agent Configuration](../GLOSSARY.md) tells `ug` to set up on every Local Host, and the few laptop files `ug` doesn't manage.
+Agent-facing configuration: what the [Coding Agent Configuration](../GLOSSARY.md) tells `ug` to set up on every Local Host, the few laptop files `ug` doesn't manage, and the Sandbox Host for Cloud Agents.
 
 | Path | What it is |
 | --- | --- |
@@ -10,6 +10,7 @@ Agent-facing configuration: what the [Coding Agent Configuration](../GLOSSARY.md
 | [link_laptop_config.py](link_laptop_config.py) | `mise run laptop:link`: symlinks `laptop/` into the home directory |
 | [write_pi_models.py](write_pi_models.py) | `mise run laptop:pi`: gives `pi` the Gemini and Foundry models and a default among them |
 | [write_omnigent_config.py](write_omnigent_config.py) | `mise run laptop:omni`: points Omnigent at the workspace, with sessions going through the Unity Gateway |
+| [modal-sandbox-host/](modal-sandbox-host/) | `mise run agents:sandbox:*`: the [Sandbox Host](#the-sandbox-host) on Modal |
 
 ## The Coding Agent Configuration
 
@@ -112,3 +113,9 @@ Run it from the checkout that stays put (not a worktree you will delete), becaus
 | `macos/claude/settings.json` | The theme |
 
 Claude Code and `ug` write to `~/.claude/settings.json` too: `/theme`, `/model`, and Smart Routing, which sets `model` for a session and restores it afterwards. Through the link those writes land in the repo, so check `git status` after changing a setting, and commit or revert it.
+
+## The Sandbox Host
+
+Cloud Agents run on a Modal sandbox that is an Omnigent Host, owned by `sp-cloud-agents` (ADR-0008). The Operator starts it from a laptop, then works with Codex on it from the Omnigent mobile app, through one session that `sp-cloud-agents` shares. It costs money while it runs, and stops after 24 hours at most.
+
+[modal-sandbox-host/README.md](modal-sandbox-host/README.md) is the runbook: setting it up, daily use, what the agent can reach, and removing it.

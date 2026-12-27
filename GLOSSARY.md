@@ -31,11 +31,18 @@ An isolated cloud environment for running untrusted or agent-written code, regar
 _Avoid_: Container, VM, cloud sandbox
 
 **Databricks Sandbox**:
-A Sandbox provided by Databricks' serverless compute. It is the default Sandbox provider for this setup.
+A Sandbox provided by Databricks' serverless compute. It isn't available to this setup's workspace yet.
+
+**Modal**:
+The Sandbox provider in use now. The Operator starts its Sandboxes from this repo, not through Omnigent.
 
 **Sandbox Host**:
 A Host that is a Sandbox.
 _Avoid_: Cloud Host, remote host
+
+**Standing Session**:
+The one Coding Agent session on the Sandbox Host that `sp-cloud-agents` owns and shares with the Operator. It continues when the Sandbox is replaced.
+_Avoid_: Shared session, main session
 
 **Cloud Agent**:
 A Coding Agent session running on a Sandbox Host.
