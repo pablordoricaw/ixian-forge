@@ -22,9 +22,12 @@ on this machine: nothing of the Operator's goes into the sandbox.
 
 import argparse
 import json
+import os
+import queue
 import re
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -49,6 +52,7 @@ MEMORY_MIB = 4096
 ONLINE_TIMEOUT_S = 600  # `ug configure` alone may take 300 s
 POLL_S = 10
 CHECK_TIMEOUT_S = 60
+CHECK_THREAD = "host-check"
 IN_SANDBOX = ["/opt/venv/bin/python", "/opt/cloud-agent/sandbox_host.py"]
 
 INTERRUPTED = {
@@ -65,10 +69,15 @@ class LaunchError(Exception):
 
 def run_databricks(profile, *args):
     """Run a Databricks CLI command as the Operator. Its output may hold a secret, so show it with care."""
+    command = ["databricks", *args, "-p", profile, "-o", "json"]
     try:
-        return subprocess.run(["databricks", *args, "-p", profile, "-o", "json"], capture_output=True, text=True)
-    except FileNotFoundError as exc:
-        raise LaunchError("the Databricks CLI isn't installed.") from exc
+        # With "replace", output that isn't UTF-8 raises no error, which would carry the output.
+        return subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        problem = "the Databricks CLI isn't installed."
+    except OSError as exc:
+        problem = f"couldn't run the Databricks CLI ({type(exc).__name__})."
+    raise LaunchError(problem)
 
 
 def databricks(profile, *args):
@@ -151,8 +160,12 @@ def delete_expired_secrets(profile, principal):
 
 
 def undo_databricks_secret(profile, principal, secret_id, lifetime_hours):
-    """Delete the secret just created, and say how that went."""
-    if delete_databricks_secret(profile, principal, secret_id):
+    """Delete the secret just created, and say how that went. It never raises, not even on Ctrl-C."""
+    try:
+        deleted = delete_databricks_secret(profile, principal, secret_id)
+    except BaseException:
+        deleted = False
+    if deleted:
         return "The new Databricks secret was deleted again."
     return (
         "The new Databricks secret couldn't be deleted. Nothing uses it, and it expires "
@@ -198,18 +211,22 @@ def secret(modal, args):
     principal = service_principal(args.profile, "id", "account")
     others = delete_expired_secrets(args.profile, principal)
     secret_id, value = create_databricks_secret(args.profile, principal, lifetime_hours, others)
+    failure = None
     try:
         if stored is None:
             modal.Secret.objects.create(args.secret_name, {SECRET_KEY: value})
         else:
             stored.update({SECRET_KEY: value})  # in place, so there is always one
     except BaseException as exc:  # Ctrl-C too: the new secret must not stay behind
+        # Only the error's type: its text could repeat what we sent. And undo it below, not
+        # here, or an error there would be printed together with this one.
+        failure = type(exc).__name__
+    if failure:
         outcome = undo_databricks_secret(args.profile, principal, secret_id, lifetime_hours)
-        # Only the error's type: its text could repeat what we sent.
         raise LaunchError(
-            f"storing the secret in Modal failed ({type(exc).__name__}). {outcome} Run this again before "
+            f"storing the secret in Modal failed ({failure}). {outcome} Run this again before "
             f"the next launch: the Modal Secret {args.secret_name} may be missing or no longer work."
-        ) from None
+        )
     print(
         f"The Modal Secret {args.secret_name} has a new sign-in secret, which expires in {lifetime_hours} h. "
         f"Launch now, for at most {args.hours} h."
@@ -238,19 +255,47 @@ def check_host(modal, sandbox):
     return None if code == 0 else " ".join(errors.split()) or f"the check failed with exit code {code}"
 
 
+def check_within(seconds, modal, sandbox):
+    """check_host, but give up on it after some seconds: Modal's calls can hang.
+
+    A call can't be stopped, so it stays behind in a daemon thread. run() doesn't wait for it.
+    """
+    answers = queue.SimpleQueue()
+
+    def check():
+        try:
+            answers.put((check_host(modal, sandbox), None))
+        except BaseException as exc:
+            answers.put((None, exc))
+
+    threading.Thread(target=check, name=CHECK_THREAD, daemon=True).start()
+    try:
+        reason, error = answers.get(timeout=seconds)  # Ctrl-C interrupts this
+    except queue.Empty:
+        return f"Modal didn't answer the check within {seconds:.0f} s"
+    if error:
+        raise error
+    return reason
+
+
 def wait_until_online(modal, sandbox):
+    """Return once a check finds the Host online before the time is up. Later doesn't count."""
     start = time.monotonic()
-    while reason := check_host(modal, sandbox):
+    reason = None
+    while (waited := time.monotonic() - start) < ONLINE_TIMEOUT_S:
+        left = ONLINE_TIMEOUT_S - waited
+        reason = check_within(min(left, CHECK_TIMEOUT_S), modal, sandbox)
+        if reason is None:
+            print(f"Host online. Owner: {SERVICE_PRINCIPAL}.")
+            return
         waited = time.monotonic() - start
-        if waited >= ONLINE_TIMEOUT_S:
-            raise LaunchError(
-                f"the Host isn't online after {waited:.0f} s: {reason}\n"
-                f"The sandbox is still running, and costing money. See `{TASK}logs`, "
-                f"or stop it with `{TASK}stop`."
-            )
         print(f"Waiting for the Host, {waited:.0f} s: {reason}", flush=True)
-        time.sleep(POLL_S)
-    print(f"Host online. Owner: {SERVICE_PRINCIPAL}.")
+        time.sleep(min(POLL_S, max(0, ONLINE_TIMEOUT_S - waited)))
+    raise LaunchError(
+        f"the Host isn't online after {waited:.0f} s: {reason}\n"
+        "As far as we know, the sandbox is still running, and costing money. "
+        f"See `{TASK}logs`, or stop it with `{TASK}stop`."
+    )
 
 
 def launch(modal, args):
@@ -458,5 +503,16 @@ def main(argv=None):
     return 0
 
 
+def run():
+    """main(), as a process that ends even if a check still hangs."""
+    code = main()
+    if any(thread.name == CHECK_THREAD for thread in threading.enumerate()):
+        # Modal waits for its own calls when Python exits, so don't exit that way.
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(code)
+    sys.exit(code)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    run()

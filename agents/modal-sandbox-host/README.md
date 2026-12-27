@@ -35,7 +35,7 @@ mise run agents:sandbox:session               # the standing session, shared wit
 Use the same `--hours` for both, 1 to 24. The default is 4. The secret lasts an hour longer than that, so launch soon after renewing it.
 
 - **`secret`** creates a short-lived OAuth secret for `sp-cloud-agents` and puts it in the Modal Secret `sp-cloud-agents-oauth`, in place of the old one. The value is never shown or written to disk. It also deletes the principal's expired Databricks secrets, and no others: a running sandbox may be using one. A running sandbox keeps the secret it started with.
-- **`launch`** returns when the Host is online as `sp-cloud-agents`, or fails with the reason. It waits up to 10 minutes, after building the image if that changed. If the sandbox already runs, it starts nothing and ignores the options, but still waits for the Host. If it times out, the sandbox is still running and costing money.
+- **`launch`** returns when this sandbox's Host is online as `sp-cloud-agents`, or fails with the reason. The server can call the Host of a sandbox you just replaced online for up to 90 seconds, and that doesn't count. It waits at most 10 minutes, also when Modal doesn't answer, after building the image if that changed. If the sandbox already runs, it starts nothing and ignores the options, but still waits for the Host. If it times out, the sandbox is still running and costing money.
 - **`session`** shares the standing session, and creates it if there is none. It sends no message, so it makes no model call. Running it again is safe. Archived sessions and those of sub-agents don't count. If there are several, it lists them, and you choose with `-- --id <session ID>`.
 
 These help in between:
@@ -114,6 +114,7 @@ Modal billed $0.38 for an hour at 2 CPUs and 4 GiB, idle or not. Always on, that
 | `secret` fails to store it in Modal | It deletes the new Databricks secret and says so. Run it again |
 | `ug configure` errors in the logs | The Host runs, but Codex has no models. [Check the access](../../infra/README.md#check-the-access) |
 | git or `gh` can't read the GitHub token | The secret is missing, or `sp-cloud-agents` has no `READ SECRET` on it |
+| `this sandbox's Host isn't connected to the server` | Normal for a few minutes after a launch. If it stays, look at the logs. It relies on the lines `omni host` 0.27.0 writes to its log, so check it after updating Omnigent |
 | The session isn't on the phone | Set the filter to **Owner** > **Others**, and run `agents:sandbox:session` again |
 | `this Host has several sessions` | Choose one with `--id`, or delete the others |
 

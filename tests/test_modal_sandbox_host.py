@@ -7,9 +7,13 @@ import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+import traceback
 import types
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -323,6 +327,120 @@ class LaunchTest(unittest.TestCase):
         self.assertEqual(self.run_launch("stop", modal=fake_modal())[0], 0)
 
 
+class StuckLaunchTest(unittest.TestCase):
+    """The wait's limit, on the real clock, with Modal calls that never come back."""
+
+    def setUp(self):
+        self.release = threading.Event()
+        self.addCleanup(self.release.set)
+        for name, value in (("ONLINE_TIMEOUT_S", 0.5), ("CHECK_TIMEOUT_S", 0.2), ("POLL_S", 0.05)):
+            patch = mock.patch.object(launch, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def stall(self, *args, **kwargs):
+        self.release.wait(5)
+        return ""
+
+    def wait(self, sandbox):
+        """Launch with it already running; return the exit code, output and errors, and how long it took."""
+        out, err = io.StringIO(), io.StringIO()
+        start = time.monotonic()
+        with (
+            mock.patch.dict("sys.modules", {"modal": fake_modal(running=sandbox)}),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = launch.main(["launch"])
+        return code, out.getvalue(), err.getvalue(), time.monotonic() - start
+
+    def test_stalled_calls_do_not_outlast_the_limit(self):
+        for stalled in ("status", "exec", "stdout.read", "stderr.read", "wait"):
+            with self.subTest(stalled=stalled):
+                process = fake_process()
+                sandbox = fake_sandbox(process)
+                call = getattr(sandbox, stalled, None) if stalled in ("status", "exec") else None
+                if call is None:
+                    call = process
+                    for name in stalled.split("."):
+                        call = getattr(call, name)
+                call.side_effect = self.stall
+                code, _, err, took = self.wait(sandbox)
+                self.assertEqual(code, 1)
+                self.assertLess(took, 2)
+                self.assertIn("didn't answer", err)
+                self.assertIn("still running, and costing money", err)
+                self.assertIn("agents:sandbox:stop", err)
+
+    def test_a_check_after_a_stalled_one_can_still_succeed(self):
+        sandbox = fake_sandbox()
+        answers = iter([self.stall, sandbox_state])
+        sandbox.status.side_effect = lambda: next(answers)()
+        code, out, _, _ = self.wait(sandbox)
+        self.assertEqual(code, 0)
+        self.assertIn("didn't answer", out)
+
+    def test_success_after_the_limit_does_not_count(self):
+        def slow():
+            time.sleep(0.7)
+            return sandbox_state()
+
+        sandbox = fake_sandbox()
+        sandbox.status.side_effect = slow
+        with mock.patch.object(launch, "CHECK_TIMEOUT_S", 10):
+            code, out, err, took = self.wait(sandbox)
+        self.assertEqual(code, 1)
+        self.assertNotIn("Host online", out)
+        self.assertIn("costing money", err)
+        self.assertLess(took, 0.7)
+
+    # A Modal whose call hangs, and which would wait for that call when Python exits.
+    MODAL = """
+import atexit, threading, types
+class Error(Exception): pass
+exception = types.SimpleNamespace(Error=Error, **{
+    name: type(name, (Error,), {}) for name in ("NotFoundError", "AlreadyExistsError", "InvalidError", "AuthError")})
+def hang(*args, **kwargs):
+    print("stuck", flush=True)
+    threading.Event().wait()
+class Sandbox:
+    status = hang
+    from_name = classmethod(lambda cls, *args, **kwargs: cls())
+atexit.register(threading.Event().wait)
+"""
+
+    def start_stuck_process(self, **limits):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        (Path(temporary.name) / "modal.py").write_text(self.MODAL)
+        code = f"import sys; sys.path[:0] = [{temporary.name!r}, {str(SCRIPTS)!r}]; import launch\n"
+        code += "".join(f"launch.{name} = {value}\n" for name, value in limits.items())
+        code += "sys.argv = ['launch.py', 'launch']; launch.run()"
+        process = subprocess.Popen(
+            [sys.executable, "-B", "-u", "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        )
+        self.addCleanup(process.communicate)
+        self.addCleanup(process.kill)
+        return process
+
+    def test_the_process_ends_at_the_limit_with_a_call_stuck(self):
+        process = self.start_stuck_process(ONLINE_TIMEOUT_S=0.5)
+        _, err = process.communicate(timeout=10)
+        self.assertEqual(process.returncode, 1)
+        self.assertIn("costing money", err)
+        self.assertNotIn("Traceback", err)
+
+    def test_ctrl_c_ends_the_process_with_a_call_stuck(self):
+        process = self.start_stuck_process()
+        while process.stdout.readline() != "stuck\n":
+            self.assertIsNone(process.poll())
+        process.send_signal(signal.SIGINT)
+        _, err = process.communicate(timeout=10)
+        self.assertEqual(process.returncode, 130)
+        self.assertIn("costing money", err)
+        self.assertNotIn("Traceback", err)
+
+
 class SecretTest(unittest.TestCase):
     """`secret`, with the account's CLI profile and Modal's Secrets faked."""
 
@@ -333,6 +451,7 @@ class SecretTest(unittest.TestCase):
         self.secrets = []
         self.created = (0, json.dumps({"id": "new-id", "secret": SECRET_VALUE}))
         self.delete_code = 0
+        self.delete_error = None
 
     def fake_run(self, command, **kwargs):
         self.commands.append(command)
@@ -346,6 +465,8 @@ class SecretTest(unittest.TestCase):
                 raise self.created
             code, output = self.created
         elif command[3] == "delete":
+            if self.delete_error:
+                raise self.delete_error
             code = self.delete_code
         # The CLI could say anything on stderr, even the secret.
         return subprocess.CompletedProcess(command, code, output, SECRET_VALUE if code else "")
@@ -359,7 +480,11 @@ class SecretTest(unittest.TestCase):
             contextlib.redirect_stdout(out),
             contextlib.redirect_stderr(err),
         ):
-            code = launch.main(["secret", *argv])
+            try:
+                code = launch.main(["secret", *argv])
+            except BaseException:  # what Python would print, with every chained exception
+                code = 1
+                traceback.print_exc()
         self.assertNotIn(SECRET_VALUE, out.getvalue() + err.getvalue())
         self.assertNotIn(SECRET_VALUE, json.dumps(self.commands))
         return code, out.getvalue(), err.getvalue()
@@ -446,6 +571,57 @@ class SecretTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("couldn't be deleted", err)
         self.assertIn("expires in 5 h", err)
+
+    def test_an_undo_that_breaks_shows_neither_error(self):
+        undo_errors = (
+            PermissionError(SECRET_VALUE),
+            KeyboardInterrupt(),
+            FileNotFoundError(),
+            ValueError(SECRET_VALUE),
+        )
+        for undo_error in undo_errors:
+            for error in (ModalError(SECRET_VALUE), KeyboardInterrupt()):
+                with self.subTest(undo_error=undo_error, error=error):
+                    self.stored.update.side_effect = error
+                    self.delete_error = undo_error
+                    code, _, err = self.renew()
+                    self.assertEqual(code, 1)
+                    self.assertIn(f"in Modal failed ({type(error).__name__})", err)
+                    self.assertIn("couldn't be deleted", err)
+                    self.assertNotIn("Traceback", err)
+
+    def test_an_undo_that_breaks_after_a_failed_create_is_reported_too(self):
+        self.created = (1, json.dumps({"id": "new-id", "secret": SECRET_VALUE}))
+        for undo_error in (PermissionError(SECRET_VALUE), KeyboardInterrupt()):
+            with self.subTest(undo_error=undo_error):
+                self.delete_error = undo_error
+                code, _, err = self.renew()
+                self.assertEqual(code, 1)
+                self.assertIn("couldn't be deleted", err)
+                self.assertNotIn("Traceback", err)
+
+    def test_a_cli_that_cannot_run_is_an_error_without_details(self):
+        for error in (PermissionError(SECRET_VALUE), OSError(SECRET_VALUE)):
+            with self.subTest(error=error):
+                self.created = error
+                code, _, err = self.renew()
+                self.assertEqual(code, 1)
+                self.assertIn(f"couldn't run the Databricks CLI ({type(error).__name__})", err)
+                self.assertNotIn("Traceback", err)
+                self.assert_modal_secret_untouched()
+
+    def test_output_that_is_not_text_is_not_shown(self):
+        # The real subprocess: its decoding error would carry the whole output.
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        cli = Path(temporary.name) / "databricks"
+        cli.write_text(f"#!/bin/sh\nprintf '{SECRET_VALUE}\\377'\n")
+        cli.chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{temporary.name}:/usr/bin:/bin"}):
+            with self.assertRaises(launch.LaunchError) as caught:
+                launch.create_databricks_secret("profile", "42", 5, 0)
+        self.assertNotIn(SECRET_VALUE, "".join(traceback.format_exception(caught.exception)))
+        self.assertIsNone(caught.exception.__context__)
 
     def test_without_a_modal_sign_in_no_databricks_secret_is_made(self):
         self.stored.hydrate.side_effect = AuthError
@@ -569,10 +745,19 @@ class SandboxHostTest(unittest.TestCase):
             code = sandbox_host.main(list(argv))
         return code, err.getvalue(), execute
 
-    def set_up_host(self):
-        """What `run` leaves behind."""
+    def set_up_host(self, *events):
+        """What `run` leaves behind, and what `omni host` then logs. By default it connects."""
         self.assertEqual(self.run_main("run")[0], 0)
         self.commands.clear()
+        self.log(*events or ["Host tunnel connected"])
+
+    def log(self, *events, name="host-20260101-000000-000000.log"):
+        """Add lines to the host log, as Omnigent 0.27.0 writes them."""
+        path = self.home / ".omnigent" / "logs" / "host" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as file:
+            for event in events:
+                file.write(f"INFO  01-01 00:00:00.000 host.connect         _connect_and_serve | {event}\n")
 
     def test_run_becomes_a_non_interactive_host_without_credentials_in_its_environment(self):
         code, _, execute = self.run_main("run")
@@ -630,14 +815,47 @@ class SandboxHostTest(unittest.TestCase):
         self.host_status, self.owner = "online", OPERATOR
         self.assertEqual(self.run_main("status")[0], 1)
 
-    def test_a_host_that_is_still_starting_is_not_online(self):
-        # The server may still say "online" for the sandbox that this one replaces.
-        self.set_up_host()
-        sandbox_host_started = self.home / ".cloud-agent" / "host-started"
-        sandbox_host_started.unlink()
+    def assert_not_connected(self):
+        self.assertEqual((self.host_status, self.owner), ("online", CLIENT_ID))  # says the server
         code, err, _ = self.run_main("status")
-        self.assertEqual((code, err), (1, "error: the Host is still being set up.\n"))
-        self.assertEqual(self.commands, [])
+        self.assertEqual((code, err), (1, "error: this sandbox's Host isn't connected to the server.\n"))
+        self.assertEqual(self.share()[0], 1)
+        self.assertEqual(self.created(), [])
+
+    def test_the_replaced_sandboxs_host_does_not_count_as_online(self):
+        # For up to 90 s the server still shows the old sandbox's Host as online.
+        self.assertEqual(self.run_main("run")[0], 0)  # setup done, `omni host` started, no log yet
+        self.assert_not_connected()
+        self.log("Server: ...", "Refused: Host tunnel connected, or so it says")
+        self.assert_not_connected()
+        self.log("Host tunnel connected")
+        self.assertEqual(self.run_main("status")[0], 0)
+
+    def test_a_host_that_lost_its_connection_counts_again_once_it_is_back(self):
+        self.set_up_host("Host tunnel connected", "Host tunnel disconnected")
+        self.assert_not_connected()
+        self.log("Host tunnel disconnected: closed. Reconnecting in 1.0s")
+        self.assert_not_connected()
+        self.log("Host tunnel connected", "something else")
+        self.assertEqual(self.run_main("status")[0], 0)
+
+    def test_only_the_newest_host_process_counts(self):
+        self.set_up_host()
+        self.log("Starting", name="host-20260102-000000-000000.log")
+        self.assert_not_connected()
+
+    def test_a_connection_the_server_drops_during_the_check_does_not_count(self):
+        self.set_up_host()
+        answers = sandbox_host.databricks
+        for events in (["Host tunnel disconnected"], ["Host tunnel connected"]):
+
+            def drop(*args, events=events, **kwargs):
+                if "/v1/hosts/" in args[-1]:
+                    self.log(*events)
+                return answers(*args, **kwargs)
+
+            with self.subTest(events=events), mock.patch.object(sandbox_host, "databricks", drop):
+                self.assertEqual(self.run_main("status")[0], 1)
 
     def share(self, *argv):
         return self.run_main("session", "--operator", OPERATOR, "--title", "Test", *argv)
@@ -733,6 +951,7 @@ class SandboxHostTest(unittest.TestCase):
 
     def test_only_one_session_command_runs_at_a_time(self):
         self.set_up_host()
+        (self.home / ".cloud-agent").mkdir()
         with open(self.home / ".cloud-agent" / "session.lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             code, err, _ = self.share()

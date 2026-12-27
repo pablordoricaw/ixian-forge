@@ -93,11 +93,6 @@ def github_secret_file(home):
     return home / ".cloud-agent" / "github-secret-name"
 
 
-def host_started():
-    """A file that is there once this sandbox's setup is done and its Host starts."""
-    return Path.home() / ".cloud-agent" / "host-started"
-
-
 def write_omnigent_config(home, host, host_id, host_name):
     """The Host's fixed identity, the server, and Codex through ug."""
     config = {
@@ -179,7 +174,6 @@ def run():
             file=sys.stderr,
             flush=True,
         )
-    write_private(host_started(), "")
     command = ["omni", "host", "--server", f"{host}{SERVER_PATH}", "--no-open", "--non-interactive"]
     os.execvpe(command[0], command, env)
 
@@ -215,12 +209,27 @@ def client_id_of_profile(home):
     return parser[PROFILE]["client_id"]
 
 
+def connection():
+    """Which of its connections to the server this sandbox's `omni host` has open now, as a number.
+
+    The server doesn't say which sandbox a Host is on, and for up to 90 s it can call the
+    Host of a replaced one online. So this reads the log of the `omni host` process here,
+    on this sandbox's own disk. Omnigent 0.27.0 (host/connect.py, _connect_and_serve) logs
+    "Host tunnel connected" when the server has accepted a connection, and "Host tunnel
+    disconnected" when that ends, for each reconnection too.
+    """
+    logs = sorted((Path.home() / ".omnigent" / "logs" / "host").glob("host-*.log"))
+    text = logs[-1].read_text(errors="replace") if logs else ""
+    events = re.findall(r"\| Host tunnel (connected|disconnected)\b", text)
+    if not events or events[-1] != "connected":
+        raise SandboxHostError("this sandbox's Host isn't connected to the server.")
+    return events.count("connected")
+
+
 def host_status():
-    """Raise unless the Host is online and owned by the service principal."""
+    """Raise unless this sandbox's Host is online and owned by the service principal."""
     _, host_id = read_setup(Path.home())
-    # Just after a replacement, the server can still call the old sandbox's Host online.
-    if not host_started().exists():
-        raise SandboxHostError("the Host is still being set up.")
+    connected = connection()
     require_service_principal(client_id_of_profile(Path.home()))
     me = databricks("api", "get", f"{SERVER_PATH}/v1/me").get("user_id")
     # Omnigent answers 403 here for anyone but the owner.
@@ -229,6 +238,9 @@ def host_status():
         raise SandboxHostError("the Host's owner isn't sp-cloud-agents.")
     if found.get("status") != "online":
         raise SandboxHostError(f"the Host is {found.get('status')}. Its owner is sp-cloud-agents.")
+    # The server can accept a connection and still refuse the Host a moment later.
+    if connection() != connected:
+        raise SandboxHostError("this sandbox's Host is reconnecting to the server.")
     return host_id
 
 
