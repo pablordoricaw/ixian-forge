@@ -1,0 +1,149 @@
+# Plan-time checks of what sp-cloud-agents may use (issue #10, ADR-0002),
+# against mock providers. They plan the whole root, not only the cloud_agents
+# module, so they also catch the wrong model services or schema being passed to
+# it. terraform test keeps its own in-memory state, so these never touch the
+# workspace.
+
+mock_provider "azurerm" {
+  mock_data "azurerm_databricks_access_connector" {
+    defaults = {
+      id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ixian-forge-eastus2/providers/Microsoft.Databricks/accessConnectors/ac-ixian-forge-foundry"
+    }
+  }
+}
+
+mock_provider "databricks" {
+  mock_data "databricks_current_user" {
+    defaults = {
+      user_name = "operator@example.com"
+    }
+  }
+}
+
+variables {
+  gemini_project_id = "ixian-forge-gemini"
+}
+
+# Computed names, known at plan here so the grants can be compared in full.
+override_data {
+  target = module.cloud_agents.data.databricks_service_principal.cloud_agents
+  values = {
+    application_id = "00000000-0000-0000-0000-00000000000a"
+  }
+}
+
+override_resource {
+  target          = module.schemas.databricks_schema.models
+  override_during = plan
+  values = {
+    id = "adb_ixian_forge.models"
+  }
+}
+
+override_resource {
+  target          = module.schemas.databricks_schema.agent_secrets
+  override_during = plan
+  values = {
+    id = "adb_ixian_forge.agent_secrets"
+  }
+}
+
+override_resource {
+  target          = module.foundry.databricks_ai_gateway_model_service.models["gpt-6.1-sol"]
+  override_during = plan
+  values = {
+    name = "model-services/adb_ixian_forge.models.gpt-6-1-sol"
+  }
+}
+
+override_resource {
+  target          = module.foundry.databricks_ai_gateway_model_service.models["gpt-6-astra"]
+  override_during = plan
+  values = {
+    name = "model-services/adb_ixian_forge.models.gpt-6-astra"
+  }
+}
+
+override_resource {
+  target          = module.foundry.databricks_ai_gateway_model_service.models["gpt-6-luna"]
+  override_during = plan
+  values = {
+    name = "model-services/adb_ixian_forge.models.gpt-6-luna"
+  }
+}
+
+run "cloud_agents_hold_exactly_these_grants" {
+  command = plan
+
+  # The whole list, so a broader privilege (ALL_PRIVILEGES, MANAGE) or another
+  # object (the provider service, a Gemini or Claude service) fails it too.
+  assert {
+    condition = {
+      for grant in module.cloud_agents.grants : grant.securable => sort(grant.privileges)
+      } == {
+      "adb_ixian_forge"                                   = tolist(["USE_CATALOG"])
+      "adb_ixian_forge.models"                            = tolist(["USE_SCHEMA"])
+      "adb_ixian_forge.agent_secrets"                     = tolist(["READ_SECRET", "USE_SCHEMA"])
+      "model-services/adb_ixian_forge.models.gpt-6-1-sol" = tolist(["EXECUTE"])
+      "model-services/adb_ixian_forge.models.gpt-6-astra" = tolist(["EXECUTE"])
+      "model-services/adb_ixian_forge.models.gpt-6-luna"  = tolist(["EXECUTE"])
+    }
+    error_message = "sp-cloud-agents must hold USE_CATALOG on the catalog, USE_SCHEMA on models, USE_SCHEMA and READ_SECRET on agent_secrets, EXECUTE on the three GPT model services, and nothing else."
+  }
+}
+
+run "cloud_agents_may_call_only_the_three_gpt_services" {
+  command = plan
+
+  assert {
+    condition = toset([
+      for grant in module.cloud_agents.grants : grant.securable if contains(grant.privileges, "EXECUTE")
+      ]) == toset([
+      "model-services/adb_ixian_forge.models.gpt-6-1-sol",
+      "model-services/adb_ixian_forge.models.gpt-6-astra",
+      "model-services/adb_ixian_forge.models.gpt-6-luna",
+    ])
+    error_message = "EXECUTE must cover exactly gpt-6-1-sol, gpt-6-astra and gpt-6-luna."
+  }
+}
+
+# The Gemini key is a secret in adb_ixian_forge.models: READ_SECRET there, or on
+# the catalog, would let Cloud Agents read it.
+run "cloud_agents_read_secrets_only_in_agent_secrets" {
+  command = plan
+
+  assert {
+    condition = [
+      for grant in module.cloud_agents.grants : grant.securable if contains(grant.privileges, "READ_SECRET")
+    ] == ["adb_ixian_forge.agent_secrets"]
+    error_message = "READ_SECRET must be granted on adb_ixian_forge.agent_secrets only, never on the catalog or on models."
+  }
+}
+
+run "every_grant_goes_to_the_looked_up_service_principal" {
+  command = plan
+
+  assert {
+    condition     = alltrue([for grant in module.cloud_agents.grants : grant.principal == "00000000-0000-0000-0000-00000000000a"])
+    error_message = "Every grant must go to the application ID of the service principal found by name."
+  }
+}
+
+run "the_service_principal_is_found_by_name" {
+  command = plan
+
+  module {
+    source = "./modules/cloud_agents"
+  }
+
+  variables {
+    models_schema        = "adb_ixian_forge.models"
+    model_services       = {}
+    agent_secrets_schema = "adb_ixian_forge.agent_secrets"
+  }
+
+  assert {
+    condition     = data.databricks_service_principal.cloud_agents.display_name == "sp-cloud-agents"
+    error_message = "The grants must go to sp-cloud-agents, the identity Cloud Agents run as."
+  }
+}

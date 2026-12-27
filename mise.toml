@@ -108,7 +108,7 @@ rm -f gcp.tfplan
 """
 
 [tasks."workspace:plan"]
-description = "Plan the workspace root (PATs off, legacy access disabled, workspace previews, agent schemas, SQL warehouse, Foundry, Anthropic and Gemini model services) as the Operator"
+description = "Plan the workspace root (PATs off, legacy access disabled, workspace previews, agent schemas, SQL warehouse, Foundry, Anthropic and Gemini model services, Cloud Agent grants) as the Operator"
 dir = "infra/workspace"
 run = """
 {{vars.export_arm_subscription}}

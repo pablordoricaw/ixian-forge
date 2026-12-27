@@ -36,3 +36,13 @@ resource "databricks_schema" "models" {
   name         = "models"
   comment      = "Unity Gateway model provider services and model services for external models."
 }
+
+# Secrets Cloud Agents may read, such as their GitHub credential (issue #10).
+# sp-cloud-agents holds READ SECRET on the whole schema, so nothing else belongs
+# here. The Operator stores the values by hand: Terraform would keep them in
+# state.
+resource "databricks_schema" "agent_secrets" {
+  catalog_name = "adb_ixian_forge"
+  name         = "agent_secrets"
+  comment      = "Secrets Cloud Agents may read. sp-cloud-agents can read every secret in this schema."
+}

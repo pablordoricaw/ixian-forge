@@ -62,3 +62,11 @@ module "gemini" {
   gemini_project_id = var.gemini_project_id
   operator          = data.databricks_current_user.operator.user_name
 }
+
+module "cloud_agents" {
+  source = "./modules/cloud_agents"
+
+  models_schema        = module.schemas.models
+  model_services       = module.foundry.model_services
+  agent_secrets_schema = module.schemas.agent_secrets
+}

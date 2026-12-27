@@ -13,10 +13,10 @@ run "the_agent_schemas_live_in_the_workspace_catalog" {
 
   assert {
     condition = alltrue([
-      for schema in [databricks_schema.observability, databricks_schema.mcps, databricks_schema.skills, databricks_schema.models] :
+      for schema in [databricks_schema.observability, databricks_schema.mcps, databricks_schema.skills, databricks_schema.models, databricks_schema.agent_secrets] :
       schema.catalog_name == "adb_ixian_forge"
     ])
-    error_message = "The observability, mcps, skills and models schemas must live in adb_ixian_forge, the catalog created with the workspace."
+    error_message = "The observability, mcps, skills, models and agent_secrets schemas must live in adb_ixian_forge, the catalog created with the workspace."
   }
 }
 
@@ -67,6 +67,19 @@ run "external_models_have_their_schema" {
   }
 }
 
+run "secrets_for_cloud_agents_have_their_own_schema" {
+  command = plan
+
+  module {
+    source = "./modules/schemas"
+  }
+
+  assert {
+    condition     = databricks_schema.agent_secrets.name == "agent_secrets"
+    error_message = "Secrets Cloud Agents may read go in adb_ixian_forge.agent_secrets, apart from every other secret."
+  }
+}
+
 # Destroying a schema with force_destroy drops everything in it, the trace
 # table included. Terraform must refuse instead.
 run "no_schema_can_be_destroyed_with_its_contents" {
@@ -78,9 +91,9 @@ run "no_schema_can_be_destroyed_with_its_contents" {
 
   assert {
     condition = alltrue([
-      for schema in [databricks_schema.observability, databricks_schema.mcps, databricks_schema.skills, databricks_schema.models] :
+      for schema in [databricks_schema.observability, databricks_schema.mcps, databricks_schema.skills, databricks_schema.models, databricks_schema.agent_secrets] :
       schema.force_destroy != true
     ])
-    error_message = "No schema may set force_destroy: it would drop the trace table, MCP services, skills or model services with it."
+    error_message = "No schema may set force_destroy: it would drop the trace table, MCP services, skills, model services or secrets with it."
   }
 }

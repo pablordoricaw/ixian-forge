@@ -5,7 +5,7 @@
 | [bootstrap](bootstrap/) | `bootstrap.tfstate` | `rg-ixian-forge-tfstate` and the `stixianforgetfstate` state account |
 | [platform](platform/) | `platform.tfstate` | `rg-ixian-forge-eastus2`, the serverless-only `adb-ixian-forge` workspace, and the Microsoft Foundry resource with its model deployments and access connector |
 | [account](account/) | `account.tfstate` | The `np-full-access` network policy, account previews, the `sp-cloud-agents` service principal, the Unity Gateway budget and the `metastore-admins` group that owns the metastore |
-| [workspace](workspace/) | `workspace.tfstate` | Workspace settings (personal access tokens off, legacy access disabled), workspace previews, the agent schemas, the SQL warehouse, the Foundry model provider service and model services, the Anthropic model provider service and model services, and the Gemini Enterprise model provider service and model services |
+| [workspace](workspace/) | `workspace.tfstate` | Workspace settings (personal access tokens off, legacy access disabled), workspace previews, the agent schemas, the SQL warehouse, the Foundry model provider service and model services, the Anthropic model provider service and model services, the Gemini Enterprise model provider service and model services, and what `sp-cloud-agents` may use |
 | [gcp](gcp/) | `gcp.tfstate` | The Google Cloud project that serves Gemini: its billing link, Vertex AI and the service account Unity Gateway calls it as |
 
 State lives in the `tfstate` container of `stixianforgetfstate`, in its own resource group, so tearing the platform down can never delete state. Each root's committed `backend "azurerm"` block names the full backend (ADR-0003). The account accepts no shared keys and no anonymous access: Terraform reaches it as the Operator through Entra ID (`use_azuread_auth = true`) with the Storage Blob Data Contributor role. No access key or SAS token ever goes in a backend block or any committed file.
@@ -21,7 +21,7 @@ A fresh setup comes up in this order. Each step needs the one before it.
 3. [Databricks account admin](#databricks-account-admin): manual, done once, after the Operator has signed in to the workspace. The Operator becomes account admin and gets a CLI account profile.
 4. [Account root](#the-account-root): account-level configuration, as the Operator through the account API.
 5. [Gemini Enterprise](#gemini-enterprise): the gcp root, then only the schemas from the workspace root, then the service account key, made by hand. The workspace root needs the project ID and the key.
-6. [Workspace root](#the-workspace-root): workspace settings, previews, the SQL warehouse and the model services, as the Operator through the workspace API.
+6. [Workspace root](#the-workspace-root): workspace settings, previews, the SQL warehouse, the model services and the [Cloud Agents' access](#what-cloud-agents-may-use), as the Operator through the workspace API.
 7. [Unified Tracing](#unified-tracing) and the [usage dashboard](#usage-dashboard): manual, done once, after the workspace root has created the `observability` schema and the warehouse.
 8. The Coding Agent Configuration and the Local Hosts: [agents/README.md](../agents/README.md).
 
@@ -152,7 +152,7 @@ To lift a block before the month ends, raise the $1000 threshold in [modules/bud
 
 ## The workspace root
 
-The workspace root configures `adb-ixian-forge` as the Operator, who is workspace admin. It finds the Foundry access connector by name in Azure, so it fails if the platform root hasn't run, and it runs as the identity and subscription `az login` selected, like the Azure roots. It takes the Google Cloud project from `gcloud config get-value project`, and its Gemini services need the [service account key](#the-service-account-key) in place first. It also needs the workspace profile in `~/.databrickscfg` on the Local Host it runs from. The provider takes the workspace URL from that profile, so it isn't committed. The profile signs in with Databricks OAuth through Entra ID, never with a personal access token. Create it once while logged in to the workspace in the browser:
+The workspace root configures `adb-ixian-forge` as the Operator, who is workspace admin. It finds the Foundry access connector by name in Azure, so it fails if the platform root hasn't run. It finds `sp-cloud-agents` by name, so it fails if the account root hasn't run. It runs as the identity and subscription `az login` selected, like the Azure roots. It takes the Google Cloud project from `gcloud config get-value project`, and its Gemini services need the [service account key](#the-service-account-key) in place first. It also needs the workspace profile in `~/.databrickscfg` on the Local Host it runs from. The provider takes the workspace URL from that profile, so it isn't committed. The profile signs in with Databricks OAuth through Entra ID, never with a personal access token. Create it once while logged in to the workspace in the browser:
 
 ```sh
 databricks auth login --host "$(terraform -chdir=infra/platform output -raw workspace_url)" --profile adb-ixian-forge
@@ -164,11 +164,12 @@ Its code is grouped into child modules, all in one state:
 | --- | --- |
 | [settings](workspace/modules/settings/) | Personal access tokens are off (`enableTokensConfig`), so the only ways in are Entra OAuth (the Operator, `ug`, `omni`) and OAuth for service principals. Legacy access is disabled (`disable_legacy_access`): no direct Hive metastore access, no fallback mode on external locations and no Databricks Runtime before 13.3 LTS. |
 | [previews](workspace/modules/previews/) | Workspace previews through the settings v2 API: Omnigent (`omnigents`) and Unity Gateway Managed Configuration (`unity_gateway_managed_config`, needed to publish the Coding Agent Configuration) are on. |
-| [schemas](workspace/modules/schemas/) | Schemas in `adb_ixian_forge`: `observability` for Unified Tracing, `mcps` and `skills` for the Coding Agents' own MCP services and skills (both empty for now), and `models` for the Unity Gateway services in front of external model providers. |
+| [schemas](workspace/modules/schemas/) | Schemas in `adb_ixian_forge`: `observability` for Unified Tracing, `mcps` and `skills` for the Coding Agents' own MCP services and skills (both empty for now), `models` for the Unity Gateway services in front of external model providers, and `agent_secrets` for the secrets Cloud Agents may read. |
 | [warehouse](workspace/modules/warehouse/) | `wh-ixian-forge`, the one SQL warehouse: serverless, 2X-Small, one cluster, and it stops after 5 idle minutes. It serves the Operator's own queries and the [usage dashboard](#usage-dashboard). |
 | [foundry](workspace/modules/foundry/) | The Unity Gateway side of Microsoft Foundry: the `ac-ixian-forge-foundry` service credential, the `microsoft_foundry` model provider service, one model service per Foundry model, and `EXECUTE` on all of them for the Operator. See [Microsoft Foundry](#microsoft-foundry). |
 | [anthropic](workspace/modules/anthropic/) | The `anthropic_subscription` model provider service, a model service for each of its models (`adb_ixian_forge.models.claude-opus-5-6`, `claude-sonnet-5-6` and `claude-haiku-5-5`), and `EXECUTE` on all of them for the Operator. The provider service relays each caller's own Claude subscription (Pro, Max, Team or Enterprise), so it stores no credential, and the subscription's limits apply. It serves only requests that carry a Claude login, such as `ug claude`, so not a service principal's. |
 | [gemini](workspace/modules/gemini/) | Gemini Enterprise (ADR-0007): the `gemini_enterprise` model provider service, a model service for each Gemini 4 model (`adb_ixian_forge.models.gemini-4-argon`, `gemini-4-carbon`, `gemini-4-hydrogen` and `gemini-4-neon`), and `EXECUTE` on all of them for the Operator. See [Gemini Enterprise](#gemini-enterprise). |
+| [cloud_agents](workspace/modules/cloud_agents/) | What `sp-cloud-agents` may use: the three Foundry model services, and the secrets in `agent_secrets`. See [What Cloud Agents may use](#what-cloud-agents-may-use). |
 
 ```sh
 az login
@@ -308,7 +309,7 @@ From an Azure workspace the Gemini Enterprise provider service needs a stored ke
 ADR-0007 keeps the key out of Terraform state, so the Operator creates it by hand for `sa-unity-gateway`. The secret goes in the `adb_ixian_forge.models` schema, which the workspace root creates together with the services that need the secret. So on a fresh setup, create only the schemas first, once the `adb-ixian-forge` CLI profile exists ([The workspace root](#the-workspace-root)):
 
 ```sh
-TF_CLI_ARGS_plan="-target=module.schemas" mise run workspace:plan   # only the four schemas
+TF_CLI_ARGS_plan="-target=module.schemas" mise run workspace:plan   # only the five schemas
 mise run workspace:apply
 ```
 
@@ -361,6 +362,62 @@ The live test (#17, 2026-12-26) found:
 The provider type can't be changed after creation, and an update can't switch between key and credential authentication.
 
 The Coding Agent Configuration doesn't name them: `ug` can't give them to Pi yet, so [agents/README.md](../agents/README.md#pi) sets Pi up without it.
+
+### What Cloud Agents may use
+
+Cloud Agents run as `sp-cloud-agents`, with only the grants they need (ADR-0002). The [cloud_agents](workspace/modules/cloud_agents/) module declares them (#10):
+
+| On | Privileges |
+| --- | --- |
+| `adb_ixian_forge` | `USE CATALOG` |
+| `adb_ixian_forge.models` | `USE SCHEMA` |
+| `adb_ixian_forge.models.gpt-6-1-sol`, `gpt-6-astra` and `gpt-6-luna` | `EXECUTE` |
+| `adb_ixian_forge.agent_secrets` | `USE SCHEMA` and `READ SECRET` |
+
+`READ SECRET` covers every secret in `agent_secrets`, including ones added later, so put only secrets that Cloud Agents may read there. The Gemini key stays in `models`, where they have no `READ SECRET`. Secret values are never in Terraform, which would keep them in state: the Operator stores them by hand. The schema starts empty.
+
+Plan and apply from the repo root:
+
+```sh
+az login
+mise run workspace:plan     # the first time: 7 to add (the schema and six grants), 0 to change, 0 to destroy
+mise run workspace:apply
+```
+
+#### Check the grants
+
+This only reads. Each line should show the privileges in the table and nothing more:
+
+```sh
+sp="$(databricks service-principals list -p adb-ixian-forge \
+  --filter 'displayName eq "sp-cloud-agents"' -o json | jq -r '.[0].applicationId')"
+for object in catalog/adb_ixian_forge schema/adb_ixian_forge.models schema/adb_ixian_forge.agent_secrets \
+  model_service/adb_ixian_forge.models.gpt-6-1-sol model_service/adb_ixian_forge.models.gpt-6-astra \
+  model_service/adb_ixian_forge.models.gpt-6-luna; do
+  databricks api get "/api/2.1/unity-catalog/permissions/$object" -p adb-ixian-forge \
+    | jq -c --arg object "$object" --arg sp "$sp" \
+      '{($object): [.privilege_assignments[]? | select(.principal == $sp) | .privileges[]]}'
+done
+```
+
+It shows that the grants exist, not that a model answers or a secret can be read. Only a call signed in as `sp-cloud-agents` shows that.
+
+#### Revoke them
+
+Delete the `module "cloud_agents"` block from [main.tf](workspace/main.tf) and `tests/cloud_agents.tftest.hcl`, then plan and apply. The plan should destroy the six grants and nothing else: the schema and its secrets stay.
+
+To cut off access at once, without waiting for a plan, revoke the secrets and the models by hand, with `sp` set as above:
+
+```sh
+databricks api patch /api/2.1/unity-catalog/permissions/schema/adb_ixian_forge.agent_secrets -p adb-ixian-forge \
+  --json "{\"changes\": [{\"principal\": \"$sp\", \"remove\": [\"READ_SECRET\"]}]}"
+for id in gpt-6-1-sol gpt-6-astra gpt-6-luna; do
+  databricks api patch "/api/2.1/unity-catalog/permissions/model_service/adb_ixian_forge.models.$id" -p adb-ixian-forge \
+    --json "{\"changes\": [{\"principal\": \"$sp\", \"remove\": [\"EXECUTE\"]}]}"
+done
+```
+
+The next apply puts them back unless the block is gone too. A secret that an agent has already read stays valid until it is replaced where it was issued.
 
 ### The Databricks Sandbox preview
 

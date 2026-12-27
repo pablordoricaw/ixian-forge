@@ -21,7 +21,7 @@ alias sandbox-host='uv run spikes/modal-sandbox-host/launch.py'
 
 1. **Modal.** Create an account, set a spending limit in the workspace's billing settings, and sign in with `uvx modal token new`.
 2. **Databricks CLI.** `databricks auth describe -p adb-ixian-forge` must work, and the account profile from [infra/README.md](../../infra/README.md#the-cli-account-profile) must exist.
-3. **Model grants from #10.** `sp-cloud-agents` needs `USE CATALOG` on `adb_ixian_forge`, `USE SCHEMA` on its `models` schema and `EXECUTE` on the three GPT services. The first criterion can be checked without them, the second can't. Claude models stay unavailable (ADR-0007).
+3. **Model grants from #10.** The Terraform workspace root declares what `sp-cloud-agents` needs to call the three GPT services. Apply it and check the grants as in [infra/README.md](../../infra/README.md#what-cloud-agents-may-use). The first criterion can be checked without them, the second can't. Claude models stay unavailable (ADR-0007).
 4. **Sign-in.** Do one of the two below. Both need the numeric ID of `sp-cloud-agents`, which is not its application ID:
 
    ```sh
