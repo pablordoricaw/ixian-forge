@@ -256,11 +256,18 @@ def check_host(modal, sandbox):
     return None if code == 0 else " ".join(errors.split()) or f"the check failed with exit code {code}"
 
 
+def now():
+    """Seconds on a clock that also counts while the laptop sleeps, as the sandbox costs money then too."""
+    # Linux needs CLOCK_BOOTTIME for that. macOS doesn't have it, but there CLOCK_MONOTONIC does it.
+    return time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
+
+
 def check_within(seconds, modal, sandbox):
     """check_host, but give up on it after some seconds: Modal's calls can hang.
 
     A call can't be stopped, so it stays behind in a daemon thread. run() doesn't wait for it.
     """
+    deadline = now() + seconds
     answers = queue.SimpleQueue()
 
     def check():
@@ -270,14 +277,11 @@ def check_within(seconds, modal, sandbox):
             answers.put((None, exc))
 
     threading.Thread(target=check, name=CHECK_THREAD, daemon=True).start()
-    left = seconds
-    while left > 0:
+    while (left := deadline - now()) > 0:
         # In short waits: a Ctrl-C just before one starts is only noticed when it ends.
-        wait = min(left, ANSWER_POLL_S)
         try:
-            reason, error = answers.get(timeout=wait)
+            reason, error = answers.get(timeout=min(left, ANSWER_POLL_S))
         except queue.Empty:
-            left -= wait
             continue
         if error:
             raise error
@@ -287,12 +291,12 @@ def check_within(seconds, modal, sandbox):
 
 def wait_until_online(modal, sandbox):
     """Return once a check has found the Host online and the time isn't up. Later doesn't count."""
-    start = time.monotonic()
+    start = now()
     reason = None
-    while (waited := time.monotonic() - start) < ONLINE_TIMEOUT_S:
+    while (waited := now() - start) < ONLINE_TIMEOUT_S:
         left = ONLINE_TIMEOUT_S - waited
         reason = check_within(min(left, CHECK_TIMEOUT_S), modal, sandbox)
-        waited = time.monotonic() - start  # again: this process may have been held up, too
+        waited = now() - start  # again: this process may have been held up, too
         if reason is None:
             if waited < ONLINE_TIMEOUT_S:
                 print(f"Host online. Owner: {SERVICE_PRINCIPAL}.")

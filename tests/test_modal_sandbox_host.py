@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import queue
 import shutil
 import signal
 import subprocess
@@ -122,8 +123,8 @@ class LaunchTest(unittest.TestCase):
         def sleep(seconds):
             self.clock += seconds
 
-        for name, fake in (("sleep", sleep), ("monotonic", lambda: self.clock)):
-            patch = mock.patch.object(launch.time, name, fake)
+        for module, name, fake in ((launch.time, "sleep", sleep), (launch, "now", lambda: self.clock)):
+            patch = mock.patch.object(module, name, fake)
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -394,6 +395,35 @@ class StuckLaunchTest(unittest.TestCase):
         self.assertIn("costing money", err)
         self.assertLess(took, 0.7)
 
+    def test_a_wait_that_takes_longer_than_asked_uses_up_the_limit(self):
+        clock, asked = [0], []
+
+        class SlowQueue(queue.SimpleQueue):
+            def get(self, timeout):
+                asked.append(timeout)
+                clock[0] += 2  # the laptop was busy, or asleep
+                raise queue.Empty
+
+        with (
+            mock.patch.object(launch.queue, "SimpleQueue", SlowQueue),
+            mock.patch.object(launch, "now", lambda: clock[0], create=True),
+        ):
+            self.assertIn("didn't answer", launch.check_within(1, fake_modal(), fake_sandbox()))
+            self.assertEqual((clock[0], asked), (2, [0.5]))
+            # What is left is worked out again before each wait.
+            clock[0], asked[:] = 0, []
+            launch.check_within(4.25, fake_modal(), fake_sandbox())
+            self.assertEqual((clock[0], asked), (6, [0.5, 0.5, 0.25]))
+
+    def test_the_clock_counts_time_asleep(self):
+        clocks = mock.Mock(spec=["CLOCK_BOOTTIME", "CLOCK_MONOTONIC", "clock_gettime"])
+        with mock.patch.object(launch, "time", clocks):
+            launch.now()
+            clocks.clock_gettime.assert_called_once_with(clocks.CLOCK_BOOTTIME)
+            del clocks.CLOCK_BOOTTIME  # macOS, where CLOCK_MONOTONIC does it
+            launch.now()
+            clocks.clock_gettime.assert_called_with(clocks.CLOCK_MONOTONIC)
+
     def test_an_answer_picked_up_after_the_limit_does_not_count(self):
         # The worker answers in time, but this process only gets to it at 601 s.
         clock = [0]
@@ -406,7 +436,7 @@ class StuckLaunchTest(unittest.TestCase):
         with (
             mock.patch.object(launch, "ONLINE_TIMEOUT_S", 600),
             mock.patch.object(launch, "check_within", answer_then_sleep),
-            mock.patch.object(launch.time, "monotonic", lambda: clock[0]),
+            mock.patch.object(launch, "now", lambda: clock[0]),
         ):
             code, out, err, _ = self.wait(fake_sandbox())
         self.assertEqual(code, 1)

@@ -33,20 +33,22 @@ mise run agents:sandbox:secret -- --hours 8   # a new sign-in secret for the san
 mise run agents:sandbox:launch -- --hours 8   # starts the sandbox and waits for the Host
 ```
 
-When `launch` prints `Host online`, send a task. The laptop can be closed: the sandbox runs on Modal. Use the same `--hours` for both, 1 to 24. The default is 4. The secret lasts an hour longer than that, so launch soon after renewing it.
+Use the same `--hours` for both, 1 to 24. The default is 4. The secret lasts an hour longer than that, so launch soon after renewing it.
 
-**The first time only**, create the standing session and share it with yourself. It stays when the sandbox is replaced:
+**The first time only**, when `launch` has printed `Host online`, create the standing session and share it with yourself. It stays when the sandbox is replaced:
 
 ```sh
 mise run agents:sandbox:session
 ```
+
+**When `launch` has printed `Host online`** and there is a standing session, send a task. The laptop can be closed: the sandbox runs on Modal.
 
 **When you're done**, the sandbox stops by itself after its `--hours`. To stop paying sooner, run `mise run agents:sandbox:stop`. Its files are lost either way, so have the agent push what you want to keep.
 
 What the commands do:
 
 - **`secret`** creates a short-lived OAuth secret for `sp-cloud-agents` and puts it in the Modal Secret `sp-cloud-agents-oauth`, in place of the old one. The value is never shown or written to disk. It also deletes the principal's expired Databricks secrets, and no others: a running sandbox may be using one. A running sandbox keeps the secret it started with.
-- **`launch`** returns when this sandbox's Host is online as `sp-cloud-agents`, or fails with the reason. The server can call the Host of a sandbox you just replaced online for up to 90 seconds, and that doesn't count. Once the sandbox has started, it waits at most 10 minutes, also when Modal doesn't answer. Building the image, if that changed, comes before that and isn't limited. If the sandbox already runs, it starts nothing and ignores the options, but still waits for the Host. A Host that comes online after the 10 minutes doesn't count: `launch` fails, and the sandbox is probably still running and costing money. Run `launch` again to check, or `stop` it.
+- **`launch`** returns when this sandbox's Host is online as `sp-cloud-agents`, or fails with the reason. The server can call the Host of a sandbox you just replaced online for up to 90 seconds, and that doesn't count. Once the sandbox has started, it waits at most 10 minutes, also when Modal doesn't answer. Time the laptop sleeps counts. Building the image, if that changed, comes before that and isn't limited. If the sandbox already runs, it starts nothing and ignores the options, but still waits for the Host. A Host that comes online after the 10 minutes doesn't count: `launch` fails, and the sandbox is probably still running and costing money. Run `launch` again to check, or `stop` it.
 - **`session`** shares the standing session, and creates it if there is none. It sends no message, so it makes no model call. Running it again is safe. Archived sessions and those of sub-agents don't count. If there are several, it lists them, and you choose with `-- --id <session ID>`.
 
 These help in between:
