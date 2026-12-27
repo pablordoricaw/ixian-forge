@@ -130,10 +130,9 @@ run "every_grant_goes_to_the_looked_up_service_principal" {
   }
 }
 
-# Consumer access only. Workspace access would add notebooks, jobs and pipelines,
-# and SQL access warehouses. The provider refuses consumer access together with
-# either.
-run "cloud_agents_have_consumer_access_and_no_other_entitlement" {
+# Workspace access only, which Omnigent requires. The provider refuses consumer
+# access together with it.
+run "cloud_agents_have_workspace_access_and_no_other_entitlement" {
   command = plan
 
   module {
@@ -155,18 +154,18 @@ run "cloud_agents_have_consumer_access_and_no_other_entitlement" {
   }
 
   assert {
-    condition     = databricks_entitlements.cloud_agents.workspace_consume == true
-    error_message = "sp-cloud-agents needs consumer access: without an access entitlement the workspace refuses its API calls."
+    condition     = databricks_entitlements.cloud_agents.workspace_access == true
+    error_message = "sp-cloud-agents needs workspace access: the Omnigent API refuses it otherwise."
   }
 
   assert {
     condition = (
-      databricks_entitlements.cloud_agents.workspace_access != true &&
+      databricks_entitlements.cloud_agents.workspace_consume != true &&
       databricks_entitlements.cloud_agents.databricks_sql_access != true &&
       databricks_entitlements.cloud_agents.allow_cluster_create != true &&
       databricks_entitlements.cloud_agents.allow_instance_pool_create != true
     )
-    error_message = "sp-cloud-agents must have no entitlement other than consumer access (ADR-0002)."
+    error_message = "sp-cloud-agents must have no entitlement other than workspace access (ADR-0002)."
   }
 
   # The numeric ID, not the application ID the grants use.

@@ -15,17 +15,17 @@ data "databricks_service_principal" "cloud_agents" {
   display_name = "sp-cloud-agents"
 }
 
-# Consumer access, the least entitlement that lets the principal use the
-# workspace at all. Being assigned to it isn't enough: without an access
-# entitlement, even current-user is refused (2026-12-27). It covers listing and
-# querying Unity Gateway services. Workspace access would add notebooks, jobs and
-# pipelines.
+# Workspace access, the least entitlement Omnigent accepts: its API refuses a
+# principal with only consumer access (2026-12-27). Being assigned to the
+# workspace gives none. It also allows creating notebooks, jobs, models and
+# pipelines, which can start serverless compute that the Unity Gateway budget
+# doesn't cover.
 #
 # This resource owns every entitlement of the principal in this workspace. The
 # account root creates the principal and assigns it here, but sets none.
 resource "databricks_entitlements" "cloud_agents" {
   service_principal_id = data.databricks_service_principal.cloud_agents.sp_id
-  workspace_consume    = true
+  workspace_access     = true
 }
 
 # Explicit, because Unity Gateway ignores the USE CATALOG that the

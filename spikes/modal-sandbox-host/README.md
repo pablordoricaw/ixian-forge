@@ -1,6 +1,6 @@
 # Modal Sandbox Host (spike)
 
-A throwaway experiment for [#20](https://github.com/pablordoricaw/ixian-forge/issues/20): a self-managed Modal sandbox that runs `omni host` against the workspace's Omnigent server, signed in as `sp-cloud-agents`. It is outside the Terraform on purpose. **Only sign-in has run live** (2026-12-27): the OAuth secret works and federation doesn't. The rest has run only against a fake workspace; see [what is unproven](#unproven-until-a-live-run).
+A throwaway experiment for [#20](https://github.com/pablordoricaw/ixian-forge/issues/20): a self-managed Modal sandbox that runs `omni host` against the workspace's Omnigent server, signed in as `sp-cloud-agents`. It is outside the Terraform on purpose. **Only sign-in and the sandbox's start have worked live** (2026-12-27), with the OAuth secret. Federation failed, and Omnigent refused `sp-cloud-agents` while it had only Consumer access ("This API is disabled for users without the workspace-access entitlement"). The rest has run only against a fake workspace; see [what is unproven](#unproven-until-a-live-run).
 
 | File | What it is |
 |---|---|
@@ -21,7 +21,7 @@ alias sandbox-host='uv run spikes/modal-sandbox-host/launch.py'
 
 1. **Modal.** Create an account, set a spending limit in the workspace's billing settings, and sign in with `uvx modal token new`.
 2. **Databricks CLI.** `databricks auth describe -p adb-ixian-forge` must work, and the account profile from [infra/README.md](../../infra/README.md#the-cli-account-profile) must exist.
-3. **Access from #10.** The Terraform workspace root declares what `sp-cloud-agents` needs: consumer access to the workspace, and grants to call the three GPT services. Apply it and check it as in [infra/README.md](../../infra/README.md#what-cloud-agents-may-use). Without consumer access the sandbox stops right after signing in. The first criterion can be checked without the grants, the second can't. Claude models stay unavailable (ADR-0007).
+3. **Access from #10.** The Terraform workspace root declares what `sp-cloud-agents` needs: Workspace access, and grants to call the three GPT services. Apply it and check it as in [infra/README.md](../../infra/README.md#what-cloud-agents-may-use). Omnigent refuses it without Workspace access, which also lets it create notebooks, jobs, models and pipelines. Those can start serverless compute that costs money and that the Unity Gateway budget doesn't cover. The first criterion can be checked without the grants, the second can't. Claude models stay unavailable (ADR-0007).
 4. **Sign-in.** Use the [OAuth secret](#oauth-secret-the-working-route-for-now): federation doesn't work yet. Both routes need the numeric ID of `sp-cloud-agents`, which is not its application ID:
 
    ```sh
@@ -157,8 +157,7 @@ A stopped App doesn't come back. The next `policy` or `launch` makes a new one w
 
 ## Unproven until a live run
 
-- Consumer access is enough for Omnigent. Databricks documents it for `ug` and the models, but not for Omnigent
-- The hosted Omnigent server accepts a service principal, and keeps the Host connected past the first hour
+- The hosted Omnigent server accepts a service principal once it has Workspace access, and keeps the Host connected past the first hour
 - `sp-cloud-agents` can read the published Coding Agent Configuration, so that `ug configure` works
 - `sp-cloud-agents` can list the GPT models in `system.ai`. If it sees none, `ug` says Codex's "gateway endpoint" is unavailable, whatever the grants on our own models
 - Codex gets its tokens through the `ug` wrapper inside an Omnigent session

@@ -169,7 +169,7 @@ Its code is grouped into child modules, all in one state:
 | [foundry](workspace/modules/foundry/) | The Unity Gateway side of Microsoft Foundry: the `ac-ixian-forge-foundry` service credential, the `microsoft_foundry` model provider service, one model service per Foundry model, and `EXECUTE` on all of them for the Operator. See [Microsoft Foundry](#microsoft-foundry). |
 | [anthropic](workspace/modules/anthropic/) | The `anthropic_subscription` model provider service, a model service for each of its models (`adb_ixian_forge.models.claude-opus-5-6`, `claude-sonnet-5-6` and `claude-haiku-5-5`), and `EXECUTE` on all of them for the Operator. The provider service relays each caller's own Claude subscription (Pro, Max, Team or Enterprise), so it stores no credential, and the subscription's limits apply. It serves only requests that carry a Claude login, such as `ug claude`, so not a service principal's. |
 | [gemini](workspace/modules/gemini/) | Gemini Enterprise (ADR-0007): the `gemini_enterprise` model provider service, a model service for each Gemini 4 model (`adb_ixian_forge.models.gemini-4-argon`, `gemini-4-carbon`, `gemini-4-hydrogen` and `gemini-4-neon`), and `EXECUTE` on all of them for the Operator. See [Gemini Enterprise](#gemini-enterprise). |
-| [cloud_agents](workspace/modules/cloud_agents/) | What `sp-cloud-agents` may use: consumer access to the workspace, the three Foundry model services, and the `agent_secrets` schema, whose secrets are granted one by one. See [What Cloud Agents may use](#what-cloud-agents-may-use). |
+| [cloud_agents](workspace/modules/cloud_agents/) | What `sp-cloud-agents` may use: Workspace access, which Omnigent needs, the three Foundry model services, and the `agent_secrets` schema, whose secrets are granted one by one. See [What Cloud Agents may use](#what-cloud-agents-may-use). |
 
 ```sh
 az login
@@ -369,14 +369,21 @@ Cloud Agents run as `sp-cloud-agents`, with only the access they need (ADR-0002)
 
 | On | Privileges |
 | --- | --- |
-| The workspace | Consumer access (the `workspace-consume` entitlement) |
+| The workspace | Workspace access (the `workspace-access` entitlement) |
 | `adb_ixian_forge` | `USE CATALOG` |
 | `adb_ixian_forge.models` | `USE SCHEMA` |
 | `adb_ixian_forge.models.gpt-6-1-sol`, `gpt-6-astra` and `gpt-6-luna` | `EXECUTE` |
 | `adb_ixian_forge.agent_secrets` | `USE SCHEMA` |
 | Each secret in `agent_secrets`, once it exists | `READ SECRET` ([added with the secret](#store-a-secret-for-cloud-agents)) |
 
-Consumer access is what lets `sp-cloud-agents` use the workspace at all. The account root assigns it to the workspace, but that gives it no entitlement, and without one even `databricks current-user me` fails: "This API is disabled for users without the databricks-sql-access or workspace-access or workspace-consume entitlements" (checked 2026-12-27). It is the least of the three: it [allows listing and querying Unity Gateway services](https://learn.microsoft.com/en-us/azure/databricks/security/auth/entitlements), while Workspace access adds creating notebooks, jobs and pipelines, and SQL access adds SQL warehouses. Terraform owns all of the principal's entitlements, so the next apply undoes one added by hand.
+Workspace access is what lets `sp-cloud-agents` use Omnigent. The account root assigns the principal to the workspace, but that gives it no entitlement. Both smaller steps failed live (checked 2026-12-27):
+
+- With no entitlement, even `databricks current-user me` is refused: "This API is disabled for users without the databricks-sql-access or workspace-access or workspace-consume entitlements".
+- With Consumer access, sign-in works but the Omnigent API (`/api/2.0/omnigent`) is refused: "This API is disabled for users without the workspace-access entitlement".
+
+**Workspace access allows more than Cloud Agents need.** It [lets them create](https://learn.microsoft.com/en-us/azure/databricks/security/auth/entitlements) notebooks, jobs, models and pipelines. Those can start serverless compute, which costs money, and the `unity-gateway-monthly` budget doesn't cover it: that budget counts and blocks only Unity Gateway spend. No other budget is declared here.
+
+Terraform owns all of the principal's entitlements, so the next apply undoes one added by hand.
 
 The `agent_secrets` schema starts empty, so `sp-cloud-agents` can't read any secret yet. `READ SECRET` has to go on each secret: Databricks refused it on the schema with "Privilege READ SECRET is not applicable to this entity", though the metastore is on the current privilege model, 1.0 (checked 2026-12-27). The [Databricks docs](https://learn.microsoft.com/en-us/azure/databricks/data-governance/unity-catalog/manage-privileges/privileges) say a schema grant works.
 
@@ -441,7 +448,7 @@ databricks service-principals list -p adb-ixian-forge \
   --filter 'displayName eq "sp-cloud-agents"' -o json | jq -c '{entitlements: [.[0].entitlements[]?.value]}'
 ```
 
-The last line should be `{"entitlements":["workspace-consume"]}`.
+The last line should be `{"entitlements":["workspace-access"]}`.
 
 This shows that the access is declared, not that a model answers or a secret can be read. Only a call signed in as `sp-cloud-agents` shows that.
 
@@ -456,7 +463,7 @@ sp_id="$(databricks service-principals list -p adb-ixian-forge \
   --filter 'displayName eq "sp-cloud-agents"' -o json | jq -r '.[0].id')"
 databricks api patch "/api/2.0/preview/scim/v2/ServicePrincipals/$sp_id" -p adb-ixian-forge \
   --json '{"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
-    "Operations": [{"op": "remove", "path": "entitlements", "value": [{"value": "workspace-consume"}]}]}'
+    "Operations": [{"op": "remove", "path": "entitlements", "value": [{"value": "workspace-access"}]}]}'
 databricks api patch /api/2.1/unity-catalog/permissions/schema/adb_ixian_forge.agent_secrets -p adb-ixian-forge \
   --json "{\"changes\": [{\"principal\": \"$sp\", \"remove\": [\"USE_SCHEMA\"]}]}"
 for id in gpt-6-1-sol gpt-6-astra gpt-6-luna; do
