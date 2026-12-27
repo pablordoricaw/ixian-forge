@@ -1,4 +1,4 @@
-# What Cloud Agents may use in Unity Catalog (issue #10): the three Foundry
+# What Cloud Agents may use in the workspace (issue #10): the three Foundry
 # models through the Unity Gateway, and secrets in agent_secrets that are granted
 # one by one. They run as sp-cloud-agents with only the grants they need
 # (ADR-0002), so anything not granted here is meant to be refused: the Gemini and
@@ -13,6 +13,19 @@
 # service principal goes by its application ID.
 data "databricks_service_principal" "cloud_agents" {
   display_name = "sp-cloud-agents"
+}
+
+# Consumer access, the least entitlement that lets the principal use the
+# workspace at all. Being assigned to it isn't enough: without an access
+# entitlement, even current-user is refused (2026-12-27). It covers listing and
+# querying Unity Gateway services. Workspace access would add notebooks, jobs and
+# pipelines.
+#
+# This resource owns every entitlement of the principal in this workspace. The
+# account root creates the principal and assigns it here, but sets none.
+resource "databricks_entitlements" "cloud_agents" {
+  service_principal_id = data.databricks_service_principal.cloud_agents.sp_id
+  workspace_consume    = true
 }
 
 # Explicit, because Unity Gateway ignores the USE CATALOG that the

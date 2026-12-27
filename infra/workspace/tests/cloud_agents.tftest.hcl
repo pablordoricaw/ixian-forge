@@ -130,6 +130,56 @@ run "every_grant_goes_to_the_looked_up_service_principal" {
   }
 }
 
+# Consumer access only. Workspace access would add notebooks, jobs and pipelines,
+# and SQL access warehouses. The provider refuses consumer access together with
+# either.
+run "cloud_agents_have_consumer_access_and_no_other_entitlement" {
+  command = plan
+
+  module {
+    source = "./modules/cloud_agents"
+  }
+
+  variables {
+    models_schema        = "adb_ixian_forge.models"
+    model_services       = {}
+    agent_secrets_schema = "adb_ixian_forge.agent_secrets"
+  }
+
+  override_data {
+    target = data.databricks_service_principal.cloud_agents
+    values = {
+      application_id = "00000000-0000-0000-0000-00000000000a"
+      sp_id          = "1234567890123456"
+    }
+  }
+
+  assert {
+    condition     = databricks_entitlements.cloud_agents.workspace_consume == true
+    error_message = "sp-cloud-agents needs consumer access: without an access entitlement the workspace refuses its API calls."
+  }
+
+  assert {
+    condition = (
+      databricks_entitlements.cloud_agents.workspace_access != true &&
+      databricks_entitlements.cloud_agents.databricks_sql_access != true &&
+      databricks_entitlements.cloud_agents.allow_cluster_create != true &&
+      databricks_entitlements.cloud_agents.allow_instance_pool_create != true
+    )
+    error_message = "sp-cloud-agents must have no entitlement other than consumer access (ADR-0002)."
+  }
+
+  # The numeric ID, not the application ID the grants use.
+  assert {
+    condition = (
+      databricks_entitlements.cloud_agents.service_principal_id == "1234567890123456" &&
+      databricks_entitlements.cloud_agents.user_id == null &&
+      databricks_entitlements.cloud_agents.group_id == null
+    )
+    error_message = "The entitlement must go to the service principal found by name, not to a user or group."
+  }
+}
+
 run "the_service_principal_is_found_by_name" {
   command = plan
 

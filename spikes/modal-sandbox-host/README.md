@@ -1,6 +1,6 @@
 # Modal Sandbox Host (spike)
 
-A throwaway experiment for [#20](https://github.com/pablordoricaw/ixian-forge/issues/20): a self-managed Modal sandbox that runs `omni host` against the workspace's Omnigent server, signed in as `sp-cloud-agents`. It is outside the Terraform on purpose. **Nothing here has run live yet.** The image was built and both sign-in modes ran in it, but only against a fake workspace; see [what is unproven](#unproven-until-a-live-run).
+A throwaway experiment for [#20](https://github.com/pablordoricaw/ixian-forge/issues/20): a self-managed Modal sandbox that runs `omni host` against the workspace's Omnigent server, signed in as `sp-cloud-agents`. It is outside the Terraform on purpose. **Only sign-in has run live** (2026-12-27): the OAuth secret works and federation doesn't. The rest has run only against a fake workspace; see [what is unproven](#unproven-until-a-live-run).
 
 | File | What it is |
 |---|---|
@@ -21,15 +21,17 @@ alias sandbox-host='uv run spikes/modal-sandbox-host/launch.py'
 
 1. **Modal.** Create an account, set a spending limit in the workspace's billing settings, and sign in with `uvx modal token new`.
 2. **Databricks CLI.** `databricks auth describe -p adb-ixian-forge` must work, and the account profile from [infra/README.md](../../infra/README.md#the-cli-account-profile) must exist.
-3. **Model grants from #10.** The Terraform workspace root declares what `sp-cloud-agents` needs to call the three GPT services. Apply it and check the grants as in [infra/README.md](../../infra/README.md#what-cloud-agents-may-use). The first criterion can be checked without them, the second can't. Claude models stay unavailable (ADR-0007).
-4. **Sign-in.** Do one of the two below. Both need the numeric ID of `sp-cloud-agents`, which is not its application ID:
+3. **Access from #10.** The Terraform workspace root declares what `sp-cloud-agents` needs: consumer access to the workspace, and grants to call the three GPT services. Apply it and check it as in [infra/README.md](../../infra/README.md#what-cloud-agents-may-use). Without consumer access the sandbox stops right after signing in. The first criterion can be checked without the grants, the second can't. Claude models stay unavailable (ADR-0007).
+4. **Sign-in.** Use the [OAuth secret](#oauth-secret-the-working-route-for-now): federation doesn't work yet. Both routes need the numeric ID of `sp-cloud-agents`, which is not its application ID:
 
    ```sh
    SP_ID=$(databricks account service-principals list -p adb-pablordoricaw-account \
      --filter 'displayName eq "sp-cloud-agents"' -o json | jq -r '.[0].id')
    ```
 
-### Federation (try this first)
+### Federation (fails for now)
+
+**Failed live on 2026-12-27:** Databricks refused Modal's identity token because it lasts 48 hours and Databricks accepts at most 24. `launch` still defaults to federation, so pass `--sign-in secret`. The rest of this section is for when that changes.
 
 Modal gives the sandbox an identity token, and Databricks accepts it in place of a secret. `policy` creates the empty Modal App if needed and prints the policy:
 
@@ -56,21 +58,21 @@ Every Modal customer's tokens have the same issuer and audience, so the subject 
 
 The policy trusts the whole Modal App, not just this sandbox. Anyone who can run something in the App can act as `sp-cloud-agents`, so keep the App for this sandbox only, and let nobody else into the Modal workspace.
 
-### OAuth secret (only if federation fails)
+### OAuth secret (the working route for now)
 
-Record on #20 why federation failed. The secret goes straight from Databricks to Modal, never onto the screen or disk. Its lifetime must cover the sandbox's; this is 4 hours, plus some margin:
+Signing in this way worked live on 2026-12-27. The secret goes straight from Databricks to Modal, never onto the screen or disk. Its lifetime must cover the sandbox's; this is 4 hours, plus some margin:
 
 ```sh
 databricks account service-principal-secrets create "$SP_ID" --lifetime 18000s \
   -p adb-pablordoricaw-account -o json | sandbox-host store-secret
 ```
 
-Then add `--sign-in secret` to `launch`.
+Then launch with `--sign-in secret`.
 
 ## Run it
 
 ```sh
-sandbox-host launch              # 4 hours, 2 CPUs, 4 GiB; --hours takes up to 24
+sandbox-host launch --sign-in secret   # 4 hours, 2 CPUs, 4 GiB; --hours takes up to 24
 sandbox-host status
 sandbox-host logs
 sandbox-host stop                # read "Clean up" before the last one
@@ -129,7 +131,7 @@ Keep this order: only `sp-cloud-agents` can delete its sessions, so that comes b
    sandbox-host delete-session <session ID>
    ```
 
-   If the sandbox has already stopped or expired, start another with `sandbox-host launch --hours 1`. It has the same Host ID, so it lists the old sessions. This needs a sign-in that still works: if the policy or the secret is gone, create it again first.
+   If the sandbox has already stopped or expired, start another with `sandbox-host launch --sign-in secret --hours 1`. It has the same Host ID, so it lists the old sessions. This needs a sign-in that still works: if the policy or the secret is gone, create it again first.
 3. **Stop the sandbox and the Modal App.** `modal app list` should show it as stopped:
 
    ```sh
@@ -155,7 +157,7 @@ A stopped App doesn't come back. The next `policy` or `launch` makes a new one w
 
 ## Unproven until a live run
 
-- Databricks accepts Modal's token, with `app_id` as the subject and a 48-hour lifetime
+- Consumer access is enough for Omnigent. Databricks documents it for `ug` and the models, but not for Omnigent
 - The hosted Omnigent server accepts a service principal, and keeps the Host connected past the first hour
 - `sp-cloud-agents` can read the published Coding Agent Configuration, so that `ug configure` works
 - `sp-cloud-agents` can list the GPT models in `system.ai`. If it sees none, `ug` says Codex's "gateway endpoint" is unavailable, whatever the grants on our own models
