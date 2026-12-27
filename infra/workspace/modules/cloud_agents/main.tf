@@ -1,8 +1,8 @@
 # What Cloud Agents may use in Unity Catalog (issue #10): the three Foundry
-# models through the Unity Gateway, and the secrets in agent_secrets. They run
-# as sp-cloud-agents with only the grants they need (ADR-0002), so anything not
-# granted here is meant to be refused: the Gemini and Claude services, the model
-# provider services, and every other secret.
+# models through the Unity Gateway, and secrets in agent_secrets that are granted
+# one by one. They run as sp-cloud-agents with only the grants they need
+# (ADR-0002), so anything not granted here is meant to be refused: the Gemini and
+# Claude services, the model provider services, and every other secret.
 #
 # Every grant is a databricks_grant, which owns one principal's privileges on
 # one object. databricks_grants owns the whole object and would remove the
@@ -23,8 +23,8 @@ resource "databricks_grant" "catalog_use" {
   privileges = ["USE_CATALOG"]
 }
 
-# USE_SCHEMA only: the Gemini key is a secret in this schema, so READ_SECRET
-# here would expose it.
+# USE_SCHEMA only. The Gemini key is a secret in this schema, and must stay
+# unreadable to Cloud Agents.
 resource "databricks_grant" "models_use" {
   schema     = var.models_schema
   principal  = data.databricks_service_principal.cloud_agents.application_id
@@ -39,9 +39,13 @@ resource "databricks_grant" "model_service_execute" {
   privileges    = ["EXECUTE"]
 }
 
-# Covers every secret in the schema, including ones added later.
-resource "databricks_grant" "agent_secrets_read" {
+# Reading a secret also needs READ_SECRET, which isn't granted yet because no
+# secret exists. It has to go on each secret: Databricks refused it on this
+# schema with "Privilege READ SECRET is not applicable to this entity"
+# (2026-12-27), though its docs allow that. infra/README.md has the grant to add
+# here once a secret is stored.
+resource "databricks_grant" "agent_secrets_use" {
   schema     = var.agent_secrets_schema
   principal  = data.databricks_service_principal.cloud_agents.application_id
-  privileges = ["USE_SCHEMA", "READ_SECRET"]
+  privileges = ["USE_SCHEMA"]
 }

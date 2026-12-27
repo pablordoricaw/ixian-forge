@@ -164,12 +164,12 @@ Its code is grouped into child modules, all in one state:
 | --- | --- |
 | [settings](workspace/modules/settings/) | Personal access tokens are off (`enableTokensConfig`), so the only ways in are Entra OAuth (the Operator, `ug`, `omni`) and OAuth for service principals. Legacy access is disabled (`disable_legacy_access`): no direct Hive metastore access, no fallback mode on external locations and no Databricks Runtime before 13.3 LTS. |
 | [previews](workspace/modules/previews/) | Workspace previews through the settings v2 API: Omnigent (`omnigents`) and Unity Gateway Managed Configuration (`unity_gateway_managed_config`, needed to publish the Coding Agent Configuration) are on. |
-| [schemas](workspace/modules/schemas/) | Schemas in `adb_ixian_forge`: `observability` for Unified Tracing, `mcps` and `skills` for the Coding Agents' own MCP services and skills (both empty for now), `models` for the Unity Gateway services in front of external model providers, and `agent_secrets` for the secrets Cloud Agents may read. |
+| [schemas](workspace/modules/schemas/) | Schemas in `adb_ixian_forge`: `observability` for Unified Tracing, `mcps` and `skills` for the Coding Agents' own MCP services and skills (both empty for now), `models` for the Unity Gateway services in front of external model providers, and `agent_secrets` for Cloud Agents' secrets. |
 | [warehouse](workspace/modules/warehouse/) | `wh-ixian-forge`, the one SQL warehouse: serverless, 2X-Small, one cluster, and it stops after 5 idle minutes. It serves the Operator's own queries and the [usage dashboard](#usage-dashboard). |
 | [foundry](workspace/modules/foundry/) | The Unity Gateway side of Microsoft Foundry: the `ac-ixian-forge-foundry` service credential, the `microsoft_foundry` model provider service, one model service per Foundry model, and `EXECUTE` on all of them for the Operator. See [Microsoft Foundry](#microsoft-foundry). |
 | [anthropic](workspace/modules/anthropic/) | The `anthropic_subscription` model provider service, a model service for each of its models (`adb_ixian_forge.models.claude-opus-5-6`, `claude-sonnet-5-6` and `claude-haiku-5-5`), and `EXECUTE` on all of them for the Operator. The provider service relays each caller's own Claude subscription (Pro, Max, Team or Enterprise), so it stores no credential, and the subscription's limits apply. It serves only requests that carry a Claude login, such as `ug claude`, so not a service principal's. |
 | [gemini](workspace/modules/gemini/) | Gemini Enterprise (ADR-0007): the `gemini_enterprise` model provider service, a model service for each Gemini 4 model (`adb_ixian_forge.models.gemini-4-argon`, `gemini-4-carbon`, `gemini-4-hydrogen` and `gemini-4-neon`), and `EXECUTE` on all of them for the Operator. See [Gemini Enterprise](#gemini-enterprise). |
-| [cloud_agents](workspace/modules/cloud_agents/) | What `sp-cloud-agents` may use: the three Foundry model services, and the secrets in `agent_secrets`. See [What Cloud Agents may use](#what-cloud-agents-may-use). |
+| [cloud_agents](workspace/modules/cloud_agents/) | What `sp-cloud-agents` may use: the three Foundry model services, and the `agent_secrets` schema, whose secrets are granted one by one. See [What Cloud Agents may use](#what-cloud-agents-may-use). |
 
 ```sh
 az login
@@ -372,21 +372,57 @@ Cloud Agents run as `sp-cloud-agents`, with only the grants they need (ADR-0002)
 | `adb_ixian_forge` | `USE CATALOG` |
 | `adb_ixian_forge.models` | `USE SCHEMA` |
 | `adb_ixian_forge.models.gpt-6-1-sol`, `gpt-6-astra` and `gpt-6-luna` | `EXECUTE` |
-| `adb_ixian_forge.agent_secrets` | `USE SCHEMA` and `READ SECRET` |
+| `adb_ixian_forge.agent_secrets` | `USE SCHEMA` |
+| Each secret in `agent_secrets`, once it exists | `READ SECRET` ([added with the secret](#store-a-secret-for-cloud-agents)) |
 
-`READ SECRET` covers every secret in `agent_secrets`, including ones added later, so put only secrets that Cloud Agents may read there. The Gemini key stays in `models`, where they have no `READ SECRET`. Secret values are never in Terraform, which would keep them in state: the Operator stores them by hand. The schema starts empty.
+The schema starts empty, so `sp-cloud-agents` can't read any secret yet. `READ SECRET` has to go on each secret: Databricks refused it on the schema with "Privilege READ SECRET is not applicable to this entity", though the metastore is on the current privilege model, 1.0 (checked 2026-12-27). The [Databricks docs](https://learn.microsoft.com/en-us/azure/databricks/data-governance/unity-catalog/manage-privileges/privileges) say a schema grant works.
+
+Put only secrets meant for Cloud Agents in `agent_secrets`. The Gemini key stays in `models`, where they have no `READ SECRET`. Secret values are never in Terraform, which would keep them in state: the Operator stores them by hand.
 
 Plan and apply from the repo root:
 
 ```sh
 az login
-mise run workspace:plan     # the first time: 7 to add (the schema and six grants), 0 to change, 0 to destroy
+mise run workspace:plan     # review the plan
 mise run workspace:apply
 ```
 
+#### Store a secret for Cloud Agents
+
+**Untested:** no secret is stored yet, so this workspace hasn't accepted a `READ SECRET` grant on one. If it refuses, record that on #10.
+
+The first secret will be the agents' GitHub credential. Store it by hand before adding its grant, because a grant on a missing secret fails. `read` keeps the value off the screen and out of the shell history:
+
+```sh
+read -rs token   # paste the credential, then press Enter
+printf '%s' "$token" \
+  | jq -Rs '{name: "github_credential", catalog_name: "adb_ixian_forge", schema_name: "agent_secrets", value: .,
+    comment: "GitHub credential for Cloud Agents."}' \
+  | databricks secrets-uc create-secret --json @/dev/stdin -p adb-ixian-forge
+unset token
+```
+
+Then add its grant to [modules/cloud_agents/main.tf](workspace/modules/cloud_agents/main.tf):
+
+```hcl
+resource "databricks_grant" "github_credential_read" {
+  secret     = "${var.agent_secrets_schema}.github_credential"
+  principal  = data.databricks_service_principal.cloud_agents.application_id
+  privileges = ["READ_SECRET"]
+}
+```
+
+Add `databricks_grant.github_credential_read` to the list in the module's `outputs.tf`, and this line to the expected grants in `tests/cloud_agents.tftest.hcl`:
+
+```hcl
+"adb_ixian_forge.agent_secrets.github_credential" = tolist(["READ_SECRET"])
+```
+
+Then plan and apply. From then on, a fresh setup must store the secret after creating the schemas and before the full apply, like [the Gemini key](#the-service-account-key).
+
 #### Check the grants
 
-This only reads. Each line should show the privileges in the table and nothing more:
+This only reads. Each line should show the privileges in the table and nothing more. Once a secret is stored, add it to the list as `secret/adb_ixian_forge.agent_secrets.<name>`:
 
 ```sh
 sp="$(databricks service-principals list -p adb-ixian-forge \
@@ -404,13 +440,13 @@ It shows that the grants exist, not that a model answers or a secret can be read
 
 #### Revoke them
 
-Delete the `module "cloud_agents"` block from [main.tf](workspace/main.tf) and `tests/cloud_agents.tftest.hcl`, then plan and apply. The plan should destroy the six grants and nothing else: the schema and its secrets stay.
+Delete the `module "cloud_agents"` block from [main.tf](workspace/main.tf) and `tests/cloud_agents.tftest.hcl`, then plan and apply. The plan should destroy the module's grants and nothing else: the schema and its secrets stay.
 
-To cut off access at once, without waiting for a plan, revoke the secrets and the models by hand, with `sp` set as above:
+To cut off access at once, without waiting for a plan, revoke `USE SCHEMA` on `agent_secrets`, which reading any secret in it needs, and `EXECUTE` on the models by hand, with `sp` set as above:
 
 ```sh
 databricks api patch /api/2.1/unity-catalog/permissions/schema/adb_ixian_forge.agent_secrets -p adb-ixian-forge \
-  --json "{\"changes\": [{\"principal\": \"$sp\", \"remove\": [\"READ_SECRET\"]}]}"
+  --json "{\"changes\": [{\"principal\": \"$sp\", \"remove\": [\"USE_SCHEMA\"]}]}"
 for id in gpt-6-1-sol gpt-6-astra gpt-6-luna; do
   databricks api patch "/api/2.1/unity-catalog/permissions/model_service/adb_ixian_forge.models.$id" -p adb-ixian-forge \
     --json "{\"changes\": [{\"principal\": \"$sp\", \"remove\": [\"EXECUTE\"]}]}"

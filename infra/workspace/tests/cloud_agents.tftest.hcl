@@ -83,12 +83,12 @@ run "cloud_agents_hold_exactly_these_grants" {
       } == {
       "adb_ixian_forge"                                   = tolist(["USE_CATALOG"])
       "adb_ixian_forge.models"                            = tolist(["USE_SCHEMA"])
-      "adb_ixian_forge.agent_secrets"                     = tolist(["READ_SECRET", "USE_SCHEMA"])
+      "adb_ixian_forge.agent_secrets"                     = tolist(["USE_SCHEMA"])
       "model-services/adb_ixian_forge.models.gpt-6-1-sol" = tolist(["EXECUTE"])
       "model-services/adb_ixian_forge.models.gpt-6-astra" = tolist(["EXECUTE"])
       "model-services/adb_ixian_forge.models.gpt-6-luna"  = tolist(["EXECUTE"])
     }
-    error_message = "sp-cloud-agents must hold USE_CATALOG on the catalog, USE_SCHEMA on models, USE_SCHEMA and READ_SECRET on agent_secrets, EXECUTE on the three GPT model services, and nothing else."
+    error_message = "sp-cloud-agents must hold USE_CATALOG on the catalog, USE_SCHEMA on models and agent_secrets, EXECUTE on the three GPT model services, and nothing else."
   }
 }
 
@@ -107,16 +107,17 @@ run "cloud_agents_may_call_only_the_three_gpt_services" {
   }
 }
 
-# The Gemini key is a secret in adb_ixian_forge.models: READ_SECRET there, or on
-# the catalog, would let Cloud Agents read it.
-run "cloud_agents_read_secrets_only_in_agent_secrets" {
+# READ_SECRET goes on single secrets in agent_secrets. Databricks refuses it on a
+# schema (2026-12-27). On the catalog, or on the Gemini key in models, it would
+# expose secrets that aren't the Cloud Agents'.
+run "no_catalog_or_schema_grants_read_secret" {
   command = plan
 
   assert {
-    condition = [
-      for grant in module.cloud_agents.grants : grant.securable if contains(grant.privileges, "READ_SECRET")
-    ] == ["adb_ixian_forge.agent_secrets"]
-    error_message = "READ_SECRET must be granted on adb_ixian_forge.agent_secrets only, never on the catalog or on models."
+    condition = alltrue([
+      for grant in module.cloud_agents.grants : startswith(grant.securable, "adb_ixian_forge.agent_secrets.") if contains(grant.privileges, "READ_SECRET")
+    ])
+    error_message = "READ_SECRET may be granted only on a secret in adb_ixian_forge.agent_secrets, never on the catalog or a schema."
   }
 }
 

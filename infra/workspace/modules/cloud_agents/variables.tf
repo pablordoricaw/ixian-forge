@@ -9,6 +9,6 @@ variable "model_services" {
 }
 
 variable "agent_secrets_schema" {
-  description = "Full name of the schema whose secrets Cloud Agents may read (catalog.schema)."
+  description = "Full name of the schema for Cloud Agents' secrets (catalog.schema). Each secret in it needs its own READ_SECRET grant."
   type        = string
 }

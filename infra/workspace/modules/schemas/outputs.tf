@@ -4,6 +4,6 @@ output "models" {
 }
 
 output "agent_secrets" {
-  description = "Full name of the schema for the secrets Cloud Agents may read."
+  description = "Full name of the schema for Cloud Agents' secrets."
   value       = databricks_schema.agent_secrets.id
 }

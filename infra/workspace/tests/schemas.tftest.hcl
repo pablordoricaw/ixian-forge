@@ -76,7 +76,7 @@ run "secrets_for_cloud_agents_have_their_own_schema" {
 
   assert {
     condition     = databricks_schema.agent_secrets.name == "agent_secrets"
-    error_message = "Secrets Cloud Agents may read go in adb_ixian_forge.agent_secrets, apart from every other secret."
+    error_message = "Cloud Agents' secrets go in adb_ixian_forge.agent_secrets, apart from every other secret."
   }
 }
 

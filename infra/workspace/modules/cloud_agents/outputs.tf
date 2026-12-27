@@ -5,11 +5,11 @@ output "grants" {
       [
         databricks_grant.catalog_use,
         databricks_grant.models_use,
-        databricks_grant.agent_secrets_read,
+        databricks_grant.agent_secrets_use,
       ],
       values(databricks_grant.model_service_execute),
       ) : {
-      securable  = coalesce(grant.catalog, grant.schema, grant.model_service)
+      securable  = coalesce(grant.catalog, grant.schema, grant.model_service, grant.secret)
       principal  = grant.principal
       privileges = grant.privileges
     }
