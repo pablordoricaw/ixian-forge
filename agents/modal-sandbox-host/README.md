@@ -68,7 +68,7 @@ The logs contain the workspace URL, so don't paste them anywhere public. The scr
 
 Open the standing session in Omnigent and send it a task. The list hides shared sessions by default: open the filter menu and tick **Others** under **Owner**.
 
-This was proven live on 2026-12-27, before the scripts moved here. A task sent from the phone finished with both laptops off, also after 90 minutes idle. Another cloned a repo, committed, pushed and opened a PR, with the approvals answered from the phone.
+This was proven live on 2026-12-27. A task sent from the phone finished with both laptops off, also after 90 minutes idle. Another cloned a repo, committed, pushed and opened a PR, with the approvals answered from the phone. After the sandbox was replaced, the same session went on and still knew what it had done.
 
 ### Approvals
 
@@ -166,6 +166,7 @@ Modal billed $0.38 for an hour at 2 CPUs and 4 GiB, idle or not. Always on, that
 | `github-token` fails to store the token | It may have been stored all the same. Run it again. If you don't, and you made the token for this, revoke it on GitHub |
 | `this sandbox's Host isn't connected to the server` | Normal for a few minutes after a launch. If it stays, look at the logs. It relies on the lines `omni host` 0.27.0 writes to its log, so check it after updating Omnigent |
 | The session isn't on the phone | Set the filter to **Owner** > **Others**, and run `agents:sandbox:session` again |
+| The app says "The session is offline. Reconnect it to send." | The sandbox has stopped. [Start a new one](#daily-use), then send the message in the same session |
 | `this Host has several sessions` | Choose one with `--id`, or delete the others |
 
 ## Remove it all

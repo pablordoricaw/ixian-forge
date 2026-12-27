@@ -419,7 +419,7 @@ mise run workspace:apply
 
 On a fresh setup, store it after creating the schemas and before the full apply, like [the Gemini key](#the-service-account-key).
 
-`READ SECRET` on a single secret works here: it was granted by hand on a test secret, and an agent signed in as `sp-cloud-agents` then read it (2026-12-27). The command and this grant haven't been run live yet.
+Proven live on 2026-12-27: the command stored the token, Terraform applied the grant, and an agent signed in as `sp-cloud-agents` pushed and opened a PR with it. Storing another token updated the secret in place and kept the grant.
 
 For another secret, add a `databricks_grant` like it to [modules/cloud_agents/main.tf](workspace/modules/cloud_agents/main.tf), list it in the module's `outputs.tf`, and add it to the expected grants in `tests/cloud_agents.tftest.hcl`. `tests/test_cloud_agents_grants.py` fails if a grant is missing from that output.
 
