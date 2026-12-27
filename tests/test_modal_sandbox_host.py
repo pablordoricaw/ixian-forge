@@ -1,4 +1,4 @@
-"""Tests for spikes/modal-sandbox-host, with Modal and every command faked."""
+"""Tests for agents/modal-sandbox-host, with Modal and every command faked."""
 
 import contextlib
 import fcntl
@@ -16,14 +16,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-SPIKE = Path(__file__).resolve().parent.parent / "spikes" / "modal-sandbox-host"
+SCRIPTS = Path(__file__).resolve().parent.parent / "agents" / "modal-sandbox-host"
 HOST = "https://adb-1234567890123456.7.azuredatabricks.net"
 CLIENT_ID = "00000000-0000-0000-0000-000000000000"
 OPERATOR = "operator@example.com"
 
 
 def load(name):
-    spec = importlib.util.spec_from_file_location(f"spike_{name}", SPIKE / f"{name}.py")
+    spec = importlib.util.spec_from_file_location(f"modal_sandbox_host_{name}", SCRIPTS / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -498,11 +498,11 @@ class Config:
         for directory in (opt / "ug" / "bin", opt / "venv" / "bin", opt / "cloud-agent", sdk):
             directory.mkdir(parents=True)
         (sdk / "config.py").write_text(self.SDK)
-        shutil.copy(SPIKE / "sandbox_host.py", opt / "cloud-agent")
+        shutil.copy(SCRIPTS / "sandbox_host.py", opt / "cloud-agent")
         self.script(opt / "venv" / "bin" / "python", f'exec "{sys.executable}" "$@"')
         # ug runs the command, as `ug auth-token` does.
         self.script(opt / "ug" / "bin" / "ug", '[ "$1" = auth-token ] && exec $DATABRICKS_BEARER_COMMAND')
-        wrapper = (SPIKE / "ug").read_text().replace("/opt/", f"{opt}/")
+        wrapper = (SCRIPTS / "ug").read_text().replace("/opt/", f"{opt}/")
         self.script(self.home / "ug", wrapper.removeprefix("#!/bin/sh\n"))
 
     def script(self, path, body):
@@ -556,9 +556,9 @@ printf '%s' "$GH_TOKEN" > "$HOME/seen"
         self.script(self.opt / "venv" / "bin" / "python", f'exec "{sys.executable}" -B "$@"')
         self.script(self.opt / "gh" / "bin" / "gh", self.GH)
         self.script(self.home / "bin" / "databricks", self.CLI)
-        shutil.copy(SPIKE / "sandbox_host.py", self.opt / "cloud-agent")
+        shutil.copy(SCRIPTS / "sandbox_host.py", self.opt / "cloud-agent")
         for name, to in (("github_access.py", self.opt / "cloud-agent" / "github_access.py"), ("gh", self.home / "gh")):
-            to.write_text((SPIKE / name).read_text().replace("/opt/", f"{self.opt}/"))
+            to.write_text((SCRIPTS / name).read_text().replace("/opt/", f"{self.opt}/"))
             to.chmod(0o755)
         name = sandbox_host.github_secret_file(self.home)
         name.parent.mkdir()
