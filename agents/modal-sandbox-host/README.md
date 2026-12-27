@@ -35,7 +35,7 @@ mise run agents:sandbox:session               # the standing session, shared wit
 Use the same `--hours` for both, 1 to 24. The default is 4. The secret lasts an hour longer than that, so launch soon after renewing it.
 
 - **`secret`** creates a short-lived OAuth secret for `sp-cloud-agents` and puts it in the Modal Secret `sp-cloud-agents-oauth`, in place of the old one. The value is never shown or written to disk. It also deletes the principal's expired Databricks secrets, and no others: a running sandbox may be using one. A running sandbox keeps the secret it started with.
-- **`launch`** returns when this sandbox's Host is online as `sp-cloud-agents`, or fails with the reason. The server can call the Host of a sandbox you just replaced online for up to 90 seconds, and that doesn't count. It waits at most 10 minutes, also when Modal doesn't answer, after building the image if that changed. If the sandbox already runs, it starts nothing and ignores the options, but still waits for the Host. If it times out, the sandbox is still running and costing money.
+- **`launch`** returns when this sandbox's Host is online as `sp-cloud-agents`, or fails with the reason. The server can call the Host of a sandbox you just replaced online for up to 90 seconds, and that doesn't count. Once the sandbox has started, it waits at most 10 minutes, also when Modal doesn't answer. Building the image, if that changed, comes before that and isn't limited. If the sandbox already runs, it starts nothing and ignores the options, but still waits for the Host. A Host that comes online after the 10 minutes doesn't count: `launch` fails, and the sandbox is probably still running and costing money. Run `launch` again to check, or `stop` it.
 - **`session`** shares the standing session, and creates it if there is none. It sends no message, so it makes no model call. Running it again is safe. Archived sessions and those of sub-agents don't count. If there are several, it lists them, and you choose with `-- --id <session ID>`.
 
 These help in between:
@@ -111,7 +111,7 @@ Modal billed $0.38 for an hour at 2 CPUs and 4 GiB, idle or not. Always on, that
 | `launch` times out | The last reason is in the error. Look at the logs, then stop the sandbox or run `launch` again to keep waiting |
 | `no Modal Secret sp-cloud-agents-oauth` | Run `agents:sandbox:secret` |
 | `secret` fails to create the Databricks secret | Databricks allows five for each principal. The message says how many there are; [delete](#remove-it-all) one that nothing uses. The old Modal Secret still works until it expires |
-| `secret` fails to store it in Modal | It deletes the new Databricks secret and says so. Run it again |
+| `secret` fails to store it in Modal | It tries to delete the new Databricks secret, and says whether that worked. If it didn't, nothing uses that secret, and it expires by itself. Run `secret` again before the next launch |
 | `ug configure` errors in the logs | The Host runs, but Codex has no models. [Check the access](../../infra/README.md#check-the-access) |
 | git or `gh` can't read the GitHub token | The secret is missing, or `sp-cloud-agents` has no `READ SECRET` on it |
 | `this sandbox's Host isn't connected to the server` | Normal for a few minutes after a launch. If it stays, look at the logs. It relies on the lines `omni host` 0.27.0 writes to its log, so check it after updating Omnigent |

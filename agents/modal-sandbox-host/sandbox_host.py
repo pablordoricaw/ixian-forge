@@ -93,6 +93,11 @@ def github_secret_file(home):
     return home / ".cloud-agent" / "github-secret-name"
 
 
+def host_log():
+    """The log of this sandbox's own `omni host`, next to those of any other one started here."""
+    return Path.home() / ".omnigent" / "logs" / "host" / "host-modal-sandbox.log"
+
+
 def write_omnigent_config(home, host, host_id, host_name):
     """The Host's fixed identity, the server, and Codex through ug."""
     config = {
@@ -174,6 +179,10 @@ def run():
             file=sys.stderr,
             flush=True,
         )
+    # Omnigent 0.27.0 appends to the file this names. The sessions don't inherit it: each
+    # runner gets a log of its own (host/connect.py), so only this process writes here.
+    write_private(host_log(), "")
+    env = {**env, "OMNIGENT_PROCESS_LOG_FILE": str(host_log())}
     command = ["omni", "host", "--server", f"{host}{SERVER_PATH}", "--no-open", "--non-interactive"]
     os.execvpe(command[0], command, env)
 
@@ -213,13 +222,13 @@ def connection():
     """Which of its connections to the server this sandbox's `omni host` has open now, as a number.
 
     The server doesn't say which sandbox a Host is on, and for up to 90 s it can call the
-    Host of a replaced one online. So this reads the log of the `omni host` process here,
-    on this sandbox's own disk. Omnigent 0.27.0 (host/connect.py, _connect_and_serve) logs
-    "Host tunnel connected" when the server has accepted a connection, and "Host tunnel
-    disconnected" when that ends, for each reconnection too.
+    Host of a replaced one online. So this reads the log that run() gave this sandbox's own
+    `omni host`, and no other: the agent can start another one here. Omnigent 0.27.0
+    (host/connect.py, _connect_and_serve) logs "Host tunnel connected" when the server has
+    accepted a connection, and "Host tunnel disconnected" when that ends, for each
+    reconnection too.
     """
-    logs = sorted((Path.home() / ".omnigent" / "logs" / "host").glob("host-*.log"))
-    text = logs[-1].read_text(errors="replace") if logs else ""
+    text = host_log().read_text(errors="replace") if host_log().exists() else ""
     events = re.findall(r"\| Host tunnel (connected|disconnected)\b", text)
     if not events or events[-1] != "connected":
         raise SandboxHostError("this sandbox's Host isn't connected to the server.")

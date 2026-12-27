@@ -52,6 +52,7 @@ MEMORY_MIB = 4096
 ONLINE_TIMEOUT_S = 600  # `ug configure` alone may take 300 s
 POLL_S = 10
 CHECK_TIMEOUT_S = 60
+ANSWER_POLL_S = 0.5
 CHECK_THREAD = "host-check"
 IN_SANDBOX = ["/opt/venv/bin/python", "/opt/cloud-agent/sandbox_host.py"]
 
@@ -269,30 +270,38 @@ def check_within(seconds, modal, sandbox):
             answers.put((None, exc))
 
     threading.Thread(target=check, name=CHECK_THREAD, daemon=True).start()
-    try:
-        reason, error = answers.get(timeout=seconds)  # Ctrl-C interrupts this
-    except queue.Empty:
-        return f"Modal didn't answer the check within {seconds:.0f} s"
-    if error:
-        raise error
-    return reason
+    left = seconds
+    while left > 0:
+        # In short waits: a Ctrl-C just before one starts is only noticed when it ends.
+        wait = min(left, ANSWER_POLL_S)
+        try:
+            reason, error = answers.get(timeout=wait)
+        except queue.Empty:
+            left -= wait
+            continue
+        if error:
+            raise error
+        return reason
+    return f"Modal didn't answer the check within {seconds:.0f} s"
 
 
 def wait_until_online(modal, sandbox):
-    """Return once a check finds the Host online before the time is up. Later doesn't count."""
+    """Return once a check has found the Host online and the time isn't up. Later doesn't count."""
     start = time.monotonic()
     reason = None
     while (waited := time.monotonic() - start) < ONLINE_TIMEOUT_S:
         left = ONLINE_TIMEOUT_S - waited
         reason = check_within(min(left, CHECK_TIMEOUT_S), modal, sandbox)
+        waited = time.monotonic() - start  # again: this process may have been held up, too
         if reason is None:
-            print(f"Host online. Owner: {SERVICE_PRINCIPAL}.")
-            return
-        waited = time.monotonic() - start
+            if waited < ONLINE_TIMEOUT_S:
+                print(f"Host online. Owner: {SERVICE_PRINCIPAL}.")
+                return
+            reason = f"it was found online only after {waited:.0f} s. Launch again to check"
         print(f"Waiting for the Host, {waited:.0f} s: {reason}", flush=True)
         time.sleep(min(POLL_S, max(0, ONLINE_TIMEOUT_S - waited)))
     raise LaunchError(
-        f"the Host isn't online after {waited:.0f} s: {reason}\n"
+        f"the Host wasn't online within {ONLINE_TIMEOUT_S} s: {reason}\n"
         "As far as we know, the sandbox is still running, and costing money. "
         f"See `{TASK}logs`, or stop it with `{TASK}stop`."
     )

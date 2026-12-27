@@ -394,6 +394,26 @@ class StuckLaunchTest(unittest.TestCase):
         self.assertIn("costing money", err)
         self.assertLess(took, 0.7)
 
+    def test_an_answer_picked_up_after_the_limit_does_not_count(self):
+        # The worker answers in time, but this process only gets to it at 601 s.
+        clock = [0]
+
+        def answer_then_sleep(seconds, modal, sandbox, check=launch.check_within):
+            reason = check(5, modal, sandbox)
+            clock[0] = 601
+            return reason
+
+        with (
+            mock.patch.object(launch, "ONLINE_TIMEOUT_S", 600),
+            mock.patch.object(launch, "check_within", answer_then_sleep),
+            mock.patch.object(launch.time, "monotonic", lambda: clock[0]),
+        ):
+            code, out, err, _ = self.wait(fake_sandbox())
+        self.assertEqual(code, 1)
+        self.assertNotIn("Host online", out)
+        self.assertIn("only after", err)
+        self.assertIn("costing money", err)
+
     # A Modal whose call hangs, and which would wait for that call when Python exits.
     MODAL = """
 import atexit, threading, types
@@ -434,6 +454,7 @@ atexit.register(threading.Event().wait)
         process = self.start_stuck_process()
         while process.stdout.readline() != "stuck\n":
             self.assertIsNone(process.poll())
+        time.sleep(0.2)  # past the thread's start, into the wait for its answer
         process.send_signal(signal.SIGINT)
         _, err = process.communicate(timeout=10)
         self.assertEqual(process.returncode, 130)
@@ -681,6 +702,7 @@ class SandboxHostTest(unittest.TestCase):
         self.me = CLIENT_ID
         self.owner = CLIENT_ID
         self.host_status = "online"
+        self.own_log = "host-modal-sandbox.log"
         self.level = 0  # the Operator's grant on the session
         self.sessions = []  # newest first, as the server lists them
         self.page_size = 2
@@ -747,13 +769,17 @@ class SandboxHostTest(unittest.TestCase):
 
     def set_up_host(self, *events):
         """What `run` leaves behind, and what `omni host` then logs. By default it connects."""
-        self.assertEqual(self.run_main("run")[0], 0)
+        code, _, execute = self.run_main("run")
+        self.assertEqual(code, 0)
+        # Without a name for its log, `omni host` makes one with the time in it.
+        own = execute.call_args.args[2].get("OMNIGENT_PROCESS_LOG_FILE", "host-20260101-000000-000000.log")
+        self.own_log = Path(own).name
         self.commands.clear()
         self.log(*events or ["Host tunnel connected"])
 
-    def log(self, *events, name="host-20260101-000000-000000.log"):
-        """Add lines to the host log, as Omnigent 0.27.0 writes them."""
-        path = self.home / ".omnigent" / "logs" / "host" / name
+    def log(self, *events, name=None):
+        """Add lines to a host log, by default the Host's own, as Omnigent 0.27.0 writes them."""
+        path = self.home / ".omnigent" / "logs" / "host" / (name or self.own_log)
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a") as file:
             for event in events:
@@ -767,7 +793,12 @@ class SandboxHostTest(unittest.TestCase):
         self.assertIn("--non-interactive", command)
         self.assertEqual(
             env,
-            {"PATH": "/bin", "HOME": str(self.home), "DATABRICKS_CONFIG_PROFILE": sandbox_host.PROFILE},
+            {
+                "PATH": "/bin",
+                "HOME": str(self.home),
+                "DATABRICKS_CONFIG_PROFILE": sandbox_host.PROFILE,
+                "OMNIGENT_PROCESS_LOG_FILE": str(self.home / ".omnigent/logs/host/host-modal-sandbox.log"),
+            },
         )
 
     def test_the_secret_goes_into_a_private_oauth_profile(self):
@@ -839,10 +870,28 @@ class SandboxHostTest(unittest.TestCase):
         self.log("Host tunnel connected", "something else")
         self.assertEqual(self.run_main("status")[0], 0)
 
-    def test_only_the_newest_host_process_counts(self):
+    def test_another_omni_host_in_the_sandbox_does_not_matter(self):
+        # The agent can start one, and its log is newer.
+        other = "host-20990101-000000-000000.log"
         self.set_up_host()
-        self.log("Starting", name="host-20260102-000000-000000.log")
-        self.assert_not_connected()
+        self.log("Refused: a host is already running", name=other)
+        self.assertEqual(self.run_main("status")[0], 0)
+        self.assertEqual(self.share()[0], 0)
+
+        self.log("Host tunnel disconnected")
+        self.log("Host tunnel connected", name=other)
+        code, err, _ = self.run_main("status")
+        self.assertEqual((code, err), (1, "error: this sandbox's Host isn't connected to the server.\n"))
+
+    def test_omni_host_gets_a_private_log_that_starts_empty(self):
+        self.log("Host tunnel connected")
+        _, _, execute = self.run_main("run")
+        log = Path(execute.call_args.args[2]["OMNIGENT_PROCESS_LOG_FILE"])
+        self.assertEqual(log, self.home / ".omnigent" / "logs" / "host" / "host-modal-sandbox.log")
+        self.assertEqual((log.read_text(), log.stat().st_mode & 0o777), ("", 0o600))
+        # Only `omni host` gets it: anything else that wrote there would confuse the check.
+        for _, options in self.commands:
+            self.assertNotIn("OMNIGENT_PROCESS_LOG_FILE", options["env"])
 
     def test_a_connection_the_server_drops_during_the_check_does_not_count(self):
         self.set_up_host()
