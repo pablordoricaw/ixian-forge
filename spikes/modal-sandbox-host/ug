@@ -1,0 +1,7 @@
+#!/bin/sh
+# `databricks auth token` can't sign in a service principal, so ug needs a command
+# that can. It is set here, not in the environment, because Omnigent strips
+# unknown variables from the sessions it starts, and Codex calls `ug auth-token`
+# from inside one.
+export DATABRICKS_BEARER_COMMAND="/opt/venv/bin/python /opt/cloud-agent/sandbox_host.py token"
+exec /opt/ug/bin/ug "$@"
