@@ -21,5 +21,6 @@ The sandbox signs in with a short-lived OAuth secret of `sp-cloud-agents`, renew
 - Modal stops a sandbox after 24 hours at most, and only a laptop can start the next one (#23). The replacement has the same Host ID, so the standing session continues, but the files are lost.
 - It costs $0.38 an hour at 2 CPUs and 4 GiB, about $277 a month if it is always on. Model usage is extra.
 - The agent can read its sign-in secret and use it elsewhere until it expires. What limits the damage is the secret's lifetime, an hour more than the sandbox's, and the few grants of `sp-cloud-agents`.
+- The agent can also read the GitHub token it pushes with, which is the Operator's. A fine-grained token limits that to chosen repos and a few permissions, until it expires. The Operator can store their own `gh` login instead (`--use-gh-token`). Then the agent can act as the Operator on GitHub, wherever that login reaches, and none of the limits above apply there. So it asks for a confirmation, and isn't the default.
 - Work the Operator asks for is recorded as `sp-cloud-agents`, not as the Operator, in usage and traces.
 - Revisit when Databricks Sandbox reaches the workspace, or when Modal's identity tokens last 24 hours or less, which would remove the secret.

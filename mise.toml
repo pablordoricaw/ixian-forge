@@ -134,6 +134,10 @@ run = "python agents/publish_coding_agent_config.py"
 description = "Renew sp-cloud-agents' sign-in secret for the Modal Sandbox Host, in Databricks and Modal, as the Operator (--hours as for launch)"
 run = "uv run agents/modal-sandbox-host/launch.py secret"
 
+[tasks."agents:sandbox:github-token"]
+description = "Store or renew the Cloud Agents' GitHub token in Unity Catalog as the Operator (asks for a new fine-grained token)"
+run = "uv run agents/modal-sandbox-host/store_github_token.py"
+
 [tasks."agents:sandbox:launch"]
 description = "Start the Modal Sandbox Host and wait until it is online (--hours 1 to 24, default 4; it costs money while it runs)"
 run = "uv run agents/modal-sandbox-host/launch.py launch"

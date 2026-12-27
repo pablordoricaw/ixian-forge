@@ -7,6 +7,7 @@ A [Sandbox Host](../../GLOSSARY.md) for Cloud Agents: a Modal sandbox that runs 
 | File | What it is |
 | --- | --- |
 | [launch.py](launch.py) | Runs on a Local Host, through the `agents:sandbox:*` Mise tasks |
+| [store_github_token.py](store_github_token.py) | Runs on a Local Host: `agents:sandbox:github-token` stores the agents' GitHub token |
 | [Dockerfile](Dockerfile) | Omnigent's host image, pinned to 0.27.0, plus `ug`, the Databricks CLI and `databricks-sdk` |
 | [sandbox_host.py](sandbox_host.py) | The sandbox's main process: signs in, sets up Codex, then becomes `omni host` |
 | [ug](ug) | Wrapper that gives `ug` a token for a service principal |
@@ -19,7 +20,7 @@ The base image is pinned by digest, and what the Dockerfile adds directly by ver
 1. **Modal.** Create an account, set a spending limit in the workspace's billing settings, and sign in with `uvx modal token new`. Let nobody else into the Modal workspace: whoever can run something there can use the sign-in secret.
 2. **Databricks CLI.** Both profiles in [infra/README.md](../../infra/README.md) must work: `adb-ixian-forge` and [the account profile](../../infra/README.md#the-cli-account-profile), which needs `az login`.
 3. **Access.** Apply the workspace root, which gives `sp-cloud-agents` [what it may use](../../infra/README.md#what-cloud-agents-may-use): Workspace access and the three GPT services. Claude models aren't available to Cloud Agents (ADR-0007).
-4. **GitHub, for `git push` and `gh`.** The default is the Unity Catalog secret `adb_ixian_forge.agent_secrets.github_credential`. **It doesn't exist yet** (#10). A missing secret doesn't stop the Host: only `git push` and `gh` fail, and they say why. [Store it](../../infra/README.md#store-a-secret-for-cloud-agents), or name another one at launch with `--github-secret <catalog>.<schema>.<secret>`.
+4. **GitHub, for `git push` and `gh`.** Run `mise run agents:sandbox:github-token`, which [stores a token](#the-github-token) as the Unity Catalog secret `adb_ixian_forge.agent_secrets.github_credential`. Then [plan and apply the workspace root](../../infra/README.md#store-a-secret-for-cloud-agents), which lets `sp-cloud-agents` read it. Do this before the first full apply: the grant fails without the secret. To use another secret, name it at launch with `--github-secret <catalog>.<schema>.<secret>`. A missing secret doesn't stop the Host: only `git push` and `gh` fail, and they say why.
 
 ## Daily use
 
@@ -81,6 +82,36 @@ Commits are by "ixian-forge Cloud Agent", at an address that can't exist. The pu
 
 Model calls are recorded as `sp-cloud-agents`, in the gateway's usage table (`system.ai_gateway.usage`) and in Unified Tracing.
 
+## The GitHub token
+
+```sh
+mise run agents:sandbox:github-token                          # a token for 30 days
+mise run agents:sandbox:github-token -- --days 7
+mise run agents:sandbox:github-token -- --repo <owner>/<name>   # also check a repo; repeat it for more
+```
+
+GitHub has no API to create a personal access token, so the command opens GitHub's form with the name, expiry and permissions filled in: Contents and Pull requests, both read and write. It prints the link too. **Choose the repos there yourself**, under **Only select repositories**. Create the token, copy it, and paste it into the terminal, which doesn't show it.
+
+Before storing the token, the command checks with GitHub that it works, whose it is and when it expires. With `--repo`, it also checks that the token can see that repo, and stores nothing if it can't. That doesn't prove it can push. For a public repo it proves nothing about your choice of repos, because any token can see those.
+
+**To renew it**, run the command again before it expires. The secret is updated in place, so the grant stays and no apply is needed. A running sandbox uses the new token at the next git or `gh` command, if it was launched with this secret's name. Then delete the old token on GitHub.
+
+### Your own gh login instead
+
+```sh
+mise run agents:sandbox:github-token -- --use-gh-token
+```
+
+This stores the token `gh` uses on the laptop, so there is nothing to create. **It is your own GitHub login.** Cloud Agents, and anything they run, can then read it and act as you, on every repo and with every permission it covers. It isn't limited to repos you choose, and it may have no expiry. The command says this too, shows the account and its scopes, and reads the token only after you type `yes`.
+
+Prefer the fine-grained token. To go back to one:
+
+1. Run `mise run agents:sandbox:github-token` and paste a fine-grained token. That replaces the stored one.
+2. Revoke the `gh` token, because an agent may have kept a copy. `gh auth logout` on the same laptop does that in gh 2.106.0, and says if it couldn't. An older gh may only sign out locally: then revoke **GitHub CLI** on GitHub, under **Settings** > **Applications** > **Authorized OAuth Apps**.
+3. Run `gh auth login` again on the laptop.
+
+If `gh` uses a token you gave it yourself, such as `GH_TOKEN`, revoke that token instead.
+
 ## Replace the sandbox
 
 Modal stops a sandbox after its `--hours`, 24 at most. Replacing it needs a laptop for now (#23). To replace one that still runs, for example to use a new image or other options:
@@ -95,7 +126,12 @@ The new sandbox is the same Host, with the same Host ID, so the standing session
 
 ## What is in the sandbox
 
-No Operator credential. The Operator's Omnigent user ID, an email address, is passed to `session` for the sharing. The secrets are:
+None of the Operator's Databricks, Azure or Modal credentials. The GitHub token is always the Operator's, and how much it opens depends on how it was stored:
+
+- A fine-grained token opens only the chosen repos, for pushing and PRs.
+- **With `--use-gh-token`, git and `gh` in the sandbox fetch the Operator's own GitHub login.** The agent can then do on GitHub whatever that login can.
+
+The Operator's Omnigent user ID, an email address, is passed to `session` for the sharing. The secrets are:
 
 | Secret | Where | Good for |
 | --- | --- | --- |
@@ -107,7 +143,7 @@ Anything the agent runs can read all of these and act as `sp-cloud-agents`: call
 
 `sp-cloud-agents` can't use the Operator's laptops: it was refused with a 403 when it tried to create a session on a Local Host (2026-12-27).
 
-The scripts never print the GitHub token, and the credential helper gives it only to `https://github.com`. The agent can still reveal it, for example with `gh auth token`. What a command prints goes into the chat history and Unified Tracing. If that happens, revoke the token. Its narrow scope and short life are the real protection.
+The scripts never print the GitHub token, and the credential helper gives it only to `https://github.com`. The agent can still reveal it, for example with `gh auth token`. What a command prints goes into the chat history and Unified Tracing. If that happens, revoke the token. A narrow scope and a short life are the real protection, and [your own `gh` login](#your-own-gh-login-instead) has neither.
 
 Error messages from git and `gh` can include the workspace URL, so check what the agent writes in a public PR.
 
@@ -125,7 +161,9 @@ Modal billed $0.38 for an hour at 2 CPUs and 4 GiB, idle or not. Always on, that
 | `secret` fails to create the Databricks secret | Databricks allows five for each principal. The message says how many there are; [delete](#remove-it-all) one that nothing uses. The old Modal Secret still works until it expires |
 | `secret` fails to store it in Modal | It tries to delete the new Databricks secret, and says whether that worked. If it didn't, nothing uses that secret, and it expires by itself. Run `secret` again before the next launch |
 | `ug configure` errors in the logs | The Host runs, but Codex has no models. [Check the access](../../infra/README.md#check-the-access) |
-| git or `gh` can't read the GitHub token | The secret is missing, or `sp-cloud-agents` has no `READ SECRET` on it |
+| git or `gh` can't read the GitHub token | The secret is missing, or `sp-cloud-agents` has no `READ SECRET` on it. [Store it, then apply](../../infra/README.md#store-a-secret-for-cloud-agents) |
+| GitHub refuses a push or a PR | The token has expired, or doesn't cover that repo or permission. [Renew it](#the-github-token). Pushing changes to workflow files needs the Workflows permission, which the form doesn't fill in |
+| `github-token` fails to store the token | It may have been stored all the same. Run it again. If you don't, and you made the token for this, revoke it on GitHub |
 | `this sandbox's Host isn't connected to the server` | Normal for a few minutes after a launch. If it stays, look at the logs. It relies on the lines `omni host` 0.27.0 writes to its log, so check it after updating Omnigent |
 | The session isn't on the phone | Set the filter to **Owner** > **Others**, and run `agents:sandbox:session` again |
 | `this Host has several sessions` | Choose one with `--id`, or delete the others |
@@ -155,7 +193,7 @@ Keep this order: only `sp-cloud-agents` can delete its sessions, so that comes f
    databricks account service-principal-secrets list "$SP_ID" -p adb-pablordoricaw-account
    databricks account service-principal-secrets delete "$SP_ID" <secret ID> -p adb-pablordoricaw-account
    ```
-4. Revoke the agents' GitHub token on GitHub, if there is one. Then remove its grant and the Unity Catalog secret.
+4. Revoke the agents' GitHub token on GitHub, if there is one. Then remove its grant from Terraform, apply, and delete the Unity Catalog secret.
 5. To take away the access of `sp-cloud-agents` too, see [Revoke them](../../infra/README.md#revoke-them).
 
 Omnigent 0.27.0 has no call to delete a Host, so the server keeps an offline entry that only `sp-cloud-agents` sees.

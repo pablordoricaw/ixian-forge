@@ -17,7 +17,7 @@ Each command is also a Mise task, `mise run agents:sandbox:<command>`:
 
 The workspace URL, the service principal and the Operator's address come from
 the Databricks CLI profiles, so none is committed. Those profiles are used only
-on this machine: nothing of the Operator's goes into the sandbox.
+on this machine, and never go into the sandbox.
 """
 
 import argparse
